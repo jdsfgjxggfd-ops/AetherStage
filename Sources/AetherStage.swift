@@ -17,7 +17,70 @@ import UniformTypeIdentifiers
 import ZIPFoundation
 
 // =============================================================================
-// MARK: - MODULE 1: MODELS, KEYCHAIN VAULT, PAIRING PARSER & SYSTEM TELEMETRY
+// MARK: - NATIVE NON-FREEZING DOCUMENT PICKER (UIKit asCopy: true)
+// =============================================================================
+
+struct NativeDocumentPicker: UIViewControllerRepresentable {
+    let contentTypes: [UTType]
+    let onPicked: (URL) -> Void
+    let onError: (String) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(parent: self)
+    }
+
+    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: contentTypes, asCopy: true)
+        picker.delegate = context.coordinator
+        picker.allowsMultipleSelection = false
+        picker.shouldShowFileExtensions = true
+        return picker
+    }
+
+    func updateUIViewController(_ uiViewController: UIDocumentPickerViewController, context: Context) {}
+
+    final class Coordinator: NSObject, UIDocumentPickerDelegate {
+        let parent: NativeDocumentPicker
+        init(parent: NativeDocumentPicker) { self.parent = parent }
+
+        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+            guard let pickedURL = urls.first else {
+                parent.dismiss()
+                return
+            }
+            // Dời ngay bản copy từ Inbox sang thư mục tạm do app quản lý để tránh iOS xóa sớm khi giải nén nền
+            let ext = pickedURL.pathExtension
+            let ownedName = "import_\(UUID().uuidString)" + (ext.isEmpty ? "" : ".\(ext)")
+            let ownedURL = FileManager.default.temporaryDirectory.appendingPathComponent(ownedName)
+            do {
+                if FileManager.default.fileExists(atPath: ownedURL.path) {
+                    try FileManager.default.removeItem(at: ownedURL)
+                }
+                try FileManager.default.moveItem(at: pickedURL, to: ownedURL)
+                parent.dismiss()
+                parent.onPicked(ownedURL)
+            } catch {
+                // Nếu không move được thì copy an toàn
+                do {
+                    try FileManager.default.copyItem(at: pickedURL, to: ownedURL)
+                    parent.dismiss()
+                    parent.onPicked(ownedURL)
+                } catch {
+                    parent.dismiss()
+                    parent.onError("Không thể đọc tệp đã chọn: \(error.localizedDescription)")
+                }
+            }
+        }
+
+        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+            parent.dismiss()
+        }
+    }
+}
+
+// =============================================================================
+// MARK: - MODULE 1: MODELS, KEYCHAIN VAULT, PAIRING PARSER, BONJOUR & TELEMETRY
 // =============================================================================
 
 enum AppTab: Hashable {
@@ -95,6 +158,13 @@ struct PairingProfile: Codable, Identifiable, Hashable, Sendable {
     let privateKeyFormat: String
     let rawPlistBytes: Int
     let importedAt: Date
+}
+
+struct DiscoveredPairingService: Identifiable, Hashable, Sendable {
+    var id: String { "\(name)|\(type)|\(domain)" }
+    let name: String
+    let type: String
+    let domain: String
 }
 
 struct TunnelEndpointConfig: Codable, Hashable, Sendable {
@@ -475,6 +545,81 @@ enum PairingFileParser {
     }
 }
 
+// MARK: Real Bonjour Scanner (_remotepairing._tcp & _apple-mobdev2._tcp)
+
+@MainActor
+final class BonjourPairingScanner: ObservableObject {
+    @Published private(set) var isScanning = false
+    @Published private(set) var discoveredServices: [DiscoveredPairingService] = []
+    @Published private(set) var statusText = "Chưa quét"
+
+    private var browsers: [NWBrowser] = []
+    private let queue = DispatchQueue(label: "com.aetherstage.bonjour")
+    private let logStore: StageLogStore
+
+    init(logStore: StageLogStore) {
+        self.logStore = logStore
+    }
+
+    func toggleScan() {
+        if isScanning { stop() } else { start() }
+    }
+
+    func start() {
+        stop()
+        discoveredServices.removeAll()
+        isScanning = true
+        statusText = "Đang quét Bonjour cục bộ..."
+
+        let types = ["_remotepairing._tcp", "_apple-mobdev2._tcp"]
+        for serviceType in types {
+            let browser = NWBrowser(for: .bonjour(type: serviceType, domain: nil), using: .tcp)
+            browser.stateUpdateHandler = { [weak self] state in
+                let message: String? = switch state {
+                case .ready: "Đang lắng nghe \(serviceType)..."
+                case .failed(let err): "Lỗi quét \(serviceType): \(err.localizedDescription)"
+                case .waiting(let err): "Chờ quyền mạng cục bộ: \(err.localizedDescription)"
+                default: nil
+                }
+                if let message {
+                    Task { @MainActor [weak self] in
+                        self?.statusText = message
+                    }
+                }
+            }
+            browser.browseResultsChangedHandler = { [weak self] results, _ in
+                let mapped: [DiscoveredPairingService] = results.compactMap { res in
+                    if case .service(let name, let type, let domain, _) = res.endpoint {
+                        return DiscoveredPairingService(name: name, type: type, domain: domain)
+                    }
+                    return nil
+                }
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    let others = self.discoveredServices.filter { $0.type != serviceType }
+                    self.discoveredServices = (others + mapped).sorted { $0.name < $1.name }
+                    if !mapped.isEmpty {
+                        self.logStore.log(.pairing, .info, "Tìm thấy \(mapped.count) dịch vụ \(serviceType)")
+                    }
+                }
+            }
+            browser.start(queue: queue)
+            browsers.append(browser)
+        }
+    }
+
+    func stop() {
+        for b in browsers {
+            b.stateUpdateHandler = nil
+            b.browseResultsChangedHandler = nil
+            b.cancel()
+        }
+        browsers.removeAll()
+        isScanning = false
+        statusText = discoveredServices.isEmpty ? "Đã dừng quét" : "Tìm thấy \(discoveredServices.count) dịch vụ"
+    }
+}
+
 // MARK: Darwin Telemetry & Ring-Buffer Log Store
 
 enum DarwinTelemetryProbe {
@@ -596,9 +741,12 @@ final class SystemTelemetryManager: ObservableObject {
         )
     }
 
-    func importPairingFile(url: URL) throws {
+    func importPairingFile(url: URL, deleteSourceAfter: Bool = false) throws {
         let accessed = url.startAccessingSecurityScopedResource()
-        defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+        defer {
+            if accessed { url.stopAccessingSecurityScopedResource() }
+            if deleteSourceAfter { try? FileManager.default.removeItem(at: url) }
+        }
         let data = try Data(contentsOf: url)
         let label = url.deletingPathExtension().lastPathComponent
         let profile = try PairingFileParser.parse(data: data, defaultLabel: label)
@@ -741,7 +889,7 @@ final class SystemTelemetryManager: ObservableObject {
 }
 
 // =============================================================================
-// MARK: - MODULE 2: MACH-O 64-BIT INSPECTOR & IPA WORKSPACE MANAGER
+// MARK: - MODULE 2: MACH-O 64-BIT INSPECTOR & ASYNC IPA WORKSPACE MANAGER
 // =============================================================================
 
 enum MachO64Inspector {
@@ -961,12 +1109,13 @@ enum MachO64Inspector {
     }
 }
 
-// MARK: IPA Workspace Manager
+// MARK: IPA Workspace Manager (100% Background Extraction — Zero Main-Thread Freeze)
 
 @MainActor
 final class IPAWorkspaceManager: ObservableObject {
     @Published private(set) var apps: [InstalledIPAApp] = []
     @Published private(set) var isImporting = false
+    @Published private(set) var importStatusText = ""
 
     private let logStore: StageLogStore
     private let fm = FileManager.default
@@ -1013,75 +1162,87 @@ final class IPAWorkspaceManager: ObservableObject {
         return items.sorted()
     }
 
-    func importIPA(from url: URL) async throws -> InstalledIPAApp {
+    func importIPA(from url: URL, deleteSourceAfter: Bool) async throws -> InstalledIPAApp {
         isImporting = true
-        defer { isImporting = false }
-
-        let accessed = url.startAccessingSecurityScopedResource()
-        defer { if accessed { url.stopAccessingSecurityScopedResource() } }
-
-        let id = UUID()
-        let wsDirName = id.uuidString
-        let wsDir = rootURL.appendingPathComponent(wsDirName, isDirectory: true)
-        let bundleDir = wsDir.appendingPathComponent("Bundle", isDirectory: true)
-        let dataDir = wsDir.appendingPathComponent("Data", isDirectory: true)
-
-        try fm.createDirectory(at: bundleDir, withIntermediateDirectories: true)
-        for sub in ["Documents", "Library/Caches", "Library/Preferences", "tmp"] {
-            try fm.createDirectory(at: dataDir.appendingPathComponent(sub, isDirectory: true), withIntermediateDirectories: true)
+        importStatusText = "Đang giải nén \(url.lastPathComponent)..."
+        defer {
+            isImporting = false
+            importStatusText = ""
         }
 
-        do {
-            try await Task.detached(priority: .userInitiated) {
-                try FileManager.default.unzipItem(at: url, to: bundleDir)
-            }.value
-        } catch {
-            try? fm.removeItem(at: wsDir)
-            throw AetherError.ipaExtractionFailed(error.localizedDescription)
-        }
+        let targetRoot = self.rootURL
+        let installed: InstalledIPAApp = try await Task.detached(priority: .userInitiated) {
+            let localFM = FileManager.default
+            let accessed = url.startAccessingSecurityScopedResource()
+            defer {
+                if accessed { url.stopAccessingSecurityScopedResource() }
+                if deleteSourceAfter { try? localFM.removeItem(at: url) }
+            }
 
-        let payloadDir = bundleDir.appendingPathComponent("Payload", isDirectory: true)
-        let payloadContents = (try? fm.contentsOfDirectory(at: payloadDir, includingPropertiesForKeys: nil)) ?? []
-        guard let appBundle = payloadContents.first(where: { $0.pathExtension.lowercased() == "app" }) else {
-            try? fm.removeItem(at: wsDir)
-            throw AetherError.ipaExtractionFailed("Không tìm thấy Payload/*.app trong IPA.")
-        }
+            let id = UUID()
+            let wsDirName = id.uuidString
+            let wsDir = targetRoot.appendingPathComponent(wsDirName, isDirectory: true)
+            let bundleDir = wsDir.appendingPathComponent("Bundle", isDirectory: true)
+            let dataDir = wsDir.appendingPathComponent("Data", isDirectory: true)
 
-        let infoURL = appBundle.appendingPathComponent("Info.plist")
-        guard let plistData = try? Data(contentsOf: infoURL),
-              let plist = try? PropertyListSerialization.propertyList(from: plistData, format: nil) as? [String: Any] else {
-            try? fm.removeItem(at: wsDir)
-            throw AetherError.ipaExtractionFailed("Không thể đọc Info.plist.")
-        }
+            try localFM.createDirectory(at: bundleDir, withIntermediateDirectories: true)
+            for sub in ["Documents", "Library/Caches", "Library/Preferences", "tmp"] {
+                try localFM.createDirectory(at: dataDir.appendingPathComponent(sub, isDirectory: true), withIntermediateDirectories: true)
+            }
 
-        let bundleID = (plist["CFBundleIdentifier"] as? String) ?? "unknown.bundle"
-        let displayName = (plist["CFBundleDisplayName"] as? String) ?? (plist["CFBundleName"] as? String) ?? appBundle.deletingPathExtension().lastPathComponent
-        let version = (plist["CFBundleShortVersionString"] as? String) ?? "1.0"
-        let executable = (plist["CFBundleExecutable"] as? String) ?? appBundle.deletingPathExtension().lastPathComponent
-        let binaryURL = appBundle.appendingPathComponent(executable)
+            do {
+                try localFM.unzipItem(at: url, to: bundleDir)
+            } catch {
+                try? localFM.removeItem(at: wsDir)
+                throw AetherError.ipaExtractionFailed(error.localizedDescription)
+            }
 
-        let report: MachOInspectionReport
-        do {
-            report = try await Task.detached(priority: .userInitiated) {
-                try MachO64Inspector.inspect(binaryURL: binaryURL)
-            }.value
-        } catch {
-            try? fm.removeItem(at: wsDir)
-            throw error
-        }
+            let payloadDir = bundleDir.appendingPathComponent("Payload", isDirectory: true)
+            let payloadContents = (try? localFM.contentsOfDirectory(at: payloadDir, includingPropertiesForKeys: nil)) ?? []
+            guard let appBundle = payloadContents.first(where: { $0.pathExtension.lowercased() == "app" }) else {
+                try? localFM.removeItem(at: wsDir)
+                throw AetherError.ipaExtractionFailed("Tệp chọn không phải gói .ipa hợp lệ (thiếu Payload/*.app).")
+            }
 
-        let iconRel = extractBestIcon(in: appBundle, plist: plist, workspaceDir: wsDir)
-        let sizeBytes = computeDirectorySize(wsDir)
-        let relAppPath = appBundle.path.replacingOccurrences(of: wsDir.path + "/", with: "")
+            let infoURL = appBundle.appendingPathComponent("Info.plist")
+            guard let plistData = try? Data(contentsOf: infoURL),
+                  let plist = try? PropertyListSerialization.propertyList(from: plistData, format: nil) as? [String: Any] else {
+                try? localFM.removeItem(at: wsDir)
+                throw AetherError.ipaExtractionFailed("Không thể đọc Info.plist.")
+            }
 
-        let installed = InstalledIPAApp(
-            id: id, bundleID: bundleID, displayName: displayName, version: version,
-            executableName: executable, workspaceDirName: wsDirName, appBundleRelPath: relAppPath,
-            iconRelPath: iconRel, totalSizeBytes: sizeBytes, installedAt: Date(), machOReport: report
-        )
+            let bundleID = (plist["CFBundleIdentifier"] as? String) ?? "unknown.bundle"
+            let displayName = (plist["CFBundleDisplayName"] as? String) ?? (plist["CFBundleName"] as? String) ?? appBundle.deletingPathExtension().lastPathComponent
+            let version = (plist["CFBundleShortVersionString"] as? String) ?? "1.0"
+            let executable = (plist["CFBundleExecutable"] as? String) ?? appBundle.deletingPathExtension().lastPathComponent
+            let binaryURL = appBundle.appendingPathComponent(executable)
+
+            await MainActor.run {
+                self.importStatusText = "Đang phân tích Mach-O của \(displayName)..."
+            }
+
+            let report: MachOInspectionReport
+            do {
+                report = try MachO64Inspector.inspect(binaryURL: binaryURL)
+            } catch {
+                try? localFM.removeItem(at: wsDir)
+                throw error
+            }
+
+            let iconRel = Self.extractBestIconOffMain(in: appBundle, plist: plist, workspaceDir: wsDir)
+            let sizeBytes = Self.computeDirectorySizeOffMain(wsDir)
+            let relAppPath = appBundle.path.replacingOccurrences(of: wsDir.path + "/", with: "")
+
+            return InstalledIPAApp(
+                id: id, bundleID: bundleID, displayName: displayName, version: version,
+                executableName: executable, workspaceDirName: wsDirName, appBundleRelPath: relAppPath,
+                iconRelPath: iconRel, totalSizeBytes: sizeBytes, installedAt: Date(), machOReport: report
+            )
+        }.value
+
         apps.insert(installed, at: 0)
         persistIndex()
-        logStore.log(.macho, .info, "Nhập IPA \(displayName) (\(bundleID)) | \(report.extractedArch)")
+        logStore.log(.macho, .info, "Nhập IPA \(installed.displayName) (\(installed.bundleID)) | \(installed.machOReport.extractedArch)")
         return installed
     }
 
@@ -1102,14 +1263,14 @@ final class IPAWorkspaceManager: ObservableObject {
         logStore.log(.macho, .warn, "Đã gỡ \(app.displayName).")
     }
 
-    private func extractBestIcon(in appBundle: URL, plist: [String: Any], workspaceDir: URL) -> String? {
+    private nonisolated static func extractBestIconOffMain(in appBundle: URL, plist: [String: Any], workspaceDir: URL) -> String? {
         var candidates: [String] = []
         if let icons = plist["CFBundleIcons"] as? [String: Any],
            let primary = icons["CFBundlePrimaryIcon"] as? [String: Any],
            let files = primary["CFBundleIconFiles"] as? [String] {
             candidates.append(contentsOf: files.reversed())
         }
-        let allFiles = (try? fm.contentsOfDirectory(at: appBundle, includingPropertiesForKeys: nil)) ?? []
+        let allFiles = (try? FileManager.default.contentsOfDirectory(at: appBundle, includingPropertiesForKeys: nil)) ?? []
         for prefix in candidates {
             if let match = allFiles.first(where: { $0.lastPathComponent.hasPrefix(prefix) && $0.pathExtension.lowercased() == "png" }),
                let img = UIImage(contentsOfFile: match.path),
@@ -1122,8 +1283,8 @@ final class IPAWorkspaceManager: ObservableObject {
         return nil
     }
 
-    private func computeDirectorySize(_ url: URL) -> Int64 {
-        guard let enumerator = fm.enumerator(at: url, includingPropertiesForKeys: [.fileSizeKey]) else { return 0 }
+    private nonisolated static func computeDirectorySizeOffMain(_ url: URL) -> Int64 {
+        guard let enumerator = FileManager.default.enumerator(at: url, includingPropertiesForKeys: [.fileSizeKey]) else { return 0 }
         var total: Int64 = 0
         for case let fileURL as URL in enumerator {
             if let sz = try? fileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize { total += Int64(sz) }
@@ -2447,6 +2608,7 @@ final class AFKGovernor: ObservableObject {
 struct RootTabView: View {
     @ObservedObject var logStore: StageLogStore
     @ObservedObject var telemetry: SystemTelemetryManager
+    @ObservedObject var bonjourScanner: BonjourPairingScanner
     @ObservedObject var workspace: IPAWorkspaceManager
     @ObservedObject var stageManager: WindowStageManager
     @ObservedObject var pipEngine: MetalPiPEngine
@@ -2496,6 +2658,7 @@ struct RootTabView: View {
                 Tab("Settings", systemImage: "gearshape.fill", value: AppTab.settings) {
                     SettingsTabView(
                         telemetry: telemetry,
+                        bonjourScanner: bonjourScanner,
                         logStore: logStore,
                         onError: { err in alertMessage = err }
                     )
@@ -2527,15 +2690,39 @@ struct RootTabView: View {
             }
         }
         .preferredColorScheme(.dark)
+        .onOpenURL { url in
+            handleIncomingFileURL(url)
+        }
         .alert("AetherStage", isPresented: Binding(get: { alertMessage != nil }, set: { if !$0 { alertMessage = nil } })) {
             Button("Đóng", role: .cancel) {}
         } message: {
             Text(alertMessage ?? "")
         }
     }
+
+    private func handleIncomingFileURL(_ url: URL) {
+        let ext = url.pathExtension.lowercased()
+        if ext == "mobiledevicepairing" || ext == "plist" {
+            selectedTab = .settings
+            do {
+                try telemetry.importPairingFile(url: url, deleteSourceAfter: false)
+            } catch {
+                alertMessage = error.localizedDescription
+            }
+        } else if ext == "ipa" || ext == "zip" {
+            selectedTab = .apps
+            Task {
+                do {
+                    _ = try await workspace.importIPA(from: url, deleteSourceAfter: false)
+                } catch {
+                    alertMessage = error.localizedDescription
+                }
+            }
+        }
+    }
 }
 
-// MARK: Tab 2 — My Apps (LiveContainer Style)
+// MARK: Tab 2 — My Apps (LiveContainer Style + Fixed Native Document Picker)
 
 struct MyAppsTabView: View {
     @ObservedObject var workspace: IPAWorkspaceManager
@@ -2547,29 +2734,24 @@ struct MyAppsTabView: View {
     let onOpenSettings: () -> Void
     let onError: (String) -> Void
 
-    @State private var showIPAImporter = false
+    @State private var showIPAPicker = false
     @State private var showAddWebAlert = false
     @State private var showHelpSheet = false
     @State private var webURLDraft = "https://github.com"
     @State private var webTitleDraft = ""
-
-    private var ipaTypes: [UTType] {
-        var t: [UTType] = [.archive, .data]
-        if let ipa = UTType(filenameExtension: "ipa") { t.insert(ipa, at: 0) }
-        return t
-    }
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 LazyVStack(spacing: 14) {
                     if workspace.isImporting {
-                        HStack(spacing: 10) {
+                        HStack(spacing: 12) {
                             ProgressView()
-                            Text("Đang giải nén IPA & đọc Mach-O...")
+                            Text(workspace.importStatusText.isEmpty ? "Đang giải nén IPA..." : workspace.importStatusText)
                                 .font(.subheadline)
+                                .lineLimit(2)
                         }
-                        .frame(maxWidth: .infinity)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                         .padding()
                         .background(Color(white: 0.14), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
                     }
@@ -2578,9 +2760,9 @@ struct MyAppsTabView: View {
                         ContentUnavailableView {
                             Label("Chưa có ứng dụng", systemImage: "square.stack.3d.up")
                         } description: {
-                            Text("Bấm dấu + góc trên bên trái để nhập tệp .ipa hoặc mở Web Stage.")
+                            Text("Bấm dấu + góc trên bên trái để nhập tệp .ipa (hoặc mở Tệp -> Chia sẻ sang AetherStage).")
                         } actions: {
-                            Button("Nhập tệp .IPA") { showIPAImporter = true }
+                            Button("Nhập tệp .IPA") { showIPAPicker = true }
                                 .buttonStyle(.borderedProminent)
                         }
                         .padding(.top, 48)
@@ -2610,14 +2792,7 @@ struct MyAppsTabView: View {
             .navigationBarTitleDisplayMode(.large)
             .toolbar {
                 ToolbarItemGroup(placement: .topBarLeading) {
-                    Menu {
-                        Button { showIPAImporter = true } label: {
-                            Label("Nhập tệp .IPA", systemImage: "doc.badge.plus")
-                        }
-                        Button { showAddWebAlert = true } label: {
-                            Label("Thêm Web Stage mới", systemImage: "globe")
-                        }
-                    } label: {
+                    Button { showIPAPicker = true } label: {
                         Image(systemName: "plus")
                     }
 
@@ -2627,7 +2802,7 @@ struct MyAppsTabView: View {
                 }
 
                 ToolbarItemGroup(placement: .topBarTrailing) {
-                    Button { onOpenSettings() } label: {
+                    Button { showAddWebAlert = true } label: {
                         Image(systemName: "link")
                     }
 
@@ -2638,13 +2813,21 @@ struct MyAppsTabView: View {
                     }
                 }
             }
-            .fileImporter(isPresented: $showIPAImporter, allowedContentTypes: ipaTypes) { result in
-                if case .success(let url) = result {
-                    Task {
-                        do { _ = try await workspace.importIPA(from: url) }
-                        catch { onError(error.localizedDescription) }
-                    }
-                }
+            .sheet(isPresented: $showIPAPicker) {
+                NativeDocumentPicker(
+                    contentTypes: [.item],
+                    onPicked: { ownedURL in
+                        Task {
+                            do {
+                                _ = try await workspace.importIPA(from: ownedURL, deleteSourceAfter: true)
+                            } catch {
+                                onError(error.localizedDescription)
+                            }
+                        }
+                    },
+                    onError: onError
+                )
+                .ignoresSafeArea()
             }
             .alert("Mở Web Stage mới", isPresented: $showAddWebAlert) {
                 TextField("URL (VD: https://...)", text: $webURLDraft)
@@ -2667,10 +2850,10 @@ struct MyAppsTabView: View {
                             LabeledContent("Cửa sổ đang mở", value: "\(stageManager.sessions.count)/4")
                         }
                         Section("Hướng dẫn nhanh") {
-                            Text("• Bấm + góc trái để nhập file .ipa hoặc mở Web Stage độc lập.")
-                            Text("• Bấm Run trên từng thẻ app để mở thành cửa sổ nổi trong tab Stage.")
-                            Text("• Nhấn giữ thẻ app để Reset Data hoặc gỡ gói.")
-                            Text("• Dùng tab AFK để bật giữ nền Audio PCM, PiP Multi-Cam và Blackout OLED.")
+                            Text("• Bấm dấu + góc trái để chọn tệp .ipa trực tiếp từ ứng dụng Tệp.")
+                            Text("• Bấm biểu tượng mắt xích góc phải để mở cửa sổ Web Stage độc lập.")
+                            Text("• Bấm Run trên từng thẻ app để mở trong tab Stage, nhấn giữ thẻ để Reset Data hoặc xóa.")
+                            Text("• Vào tab Settings để nhập tệp .mobiledevicepairing và quét dịch vụ ghép nối cục bộ.")
                         }
                     }
                     .navigationTitle("AetherStage Info")
@@ -2958,27 +3141,62 @@ struct ConsoleLogDetailView: View {
     }
 }
 
-// MARK: Tab 4 — Settings (Pairing & Tunnel)
+// MARK: Tab 4 — Settings (Pairing, Bonjour Discovery & Tunnel)
 
 struct SettingsTabView: View {
     @ObservedObject var telemetry: SystemTelemetryManager
+    @ObservedObject var bonjourScanner: BonjourPairingScanner
     @ObservedObject var logStore: StageLogStore
     let onError: (String) -> Void
 
-    @State private var showPairingImporter = false
+    @State private var showPairingPicker = false
     @State private var hostText = ""
     @State private var portText = ""
     @State private var useTLS = false
 
-    private var pairingTypes: [UTType] {
-        var t: [UTType] = [.propertyList, .xml, .data]
-        if let p = UTType(filenameExtension: "mobiledevicepairing") { t.insert(p, at: 0) }
-        return t
-    }
-
     var body: some View {
         NavigationStack {
             Form {
+                Section {
+                    Button {
+                        bonjourScanner.toggleScan()
+                    } label: {
+                        HStack {
+                            Label(
+                                bonjourScanner.isScanning ? "Dừng quét dịch vụ ghép nối" : "Quét Remote Pairing (Bonjour)",
+                                systemImage: bonjourScanner.isScanning ? "stop.circle" : "antenna.radiowaves.left.and.right"
+                            )
+                            Spacer()
+                            if bonjourScanner.isScanning { ProgressView() }
+                        }
+                    }
+
+                    Button {
+                        if let url = URL(string: UIApplication.openSettingsURLString) {
+                            UIApplication.shared.open(url)
+                        }
+                    } label: {
+                        Label("Mở ứng dụng Cài đặt iPhone", systemImage: "gear")
+                    }
+
+                    Text(bonjourScanner.statusText)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+
+                    ForEach(bonjourScanner.discoveredServices) { svc in
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(svc.name).font(.subheadline.bold())
+                            Text("\(svc.type) • \(svc.domain)")
+                                .font(.caption2.monospaced())
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                } header: {
+                    Text("Remote Pairing Discovery (iOS 17–26)")
+                } footer: {
+                    Text("Quét dịch vụ _remotepairing._tcp và _apple-mobdev2._tcp trên mạng nội bộ/LocalDevVPN. Lưu ý: iOS SDK thuần không cho phép tự phát mã 6 số trực tiếp sang Cài đặt → Nhà phát triển nếu không nhúng lõi giao thức SRP-6a/TLV8 (thư viện Rust idevice).")
+                }
+
                 Section("Loopback / LocalDevVPN Tunnel") {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack {
@@ -3017,7 +3235,7 @@ struct SettingsTabView: View {
                 }
 
                 Section("Hồ sơ Pairing trong Keychain (\(telemetry.pairingProfiles.count))") {
-                    Button { showPairingImporter = true } label: {
+                    Button { showPairingPicker = true } label: {
                         Label("Nhập tệp .mobiledevicepairing", systemImage: "doc.badge.plus")
                     }
                     ForEach(telemetry.pairingProfiles) { p in
@@ -3047,11 +3265,19 @@ struct SettingsTabView: View {
                 portText = "\(telemetry.tunnelConfig.port)"
                 useTLS = telemetry.tunnelConfig.useTLS
             }
-            .fileImporter(isPresented: $showPairingImporter, allowedContentTypes: pairingTypes) { res in
-                if case .success(let url) = res {
-                    do { try telemetry.importPairingFile(url: url) }
-                    catch { onError(error.localizedDescription) }
-                }
+            .sheet(isPresented: $showPairingPicker) {
+                NativeDocumentPicker(
+                    contentTypes: [.item],
+                    onPicked: { ownedURL in
+                        do {
+                            try telemetry.importPairingFile(url: ownedURL, deleteSourceAfter: true)
+                        } catch {
+                            onError(error.localizedDescription)
+                        }
+                    },
+                    onError: onError
+                )
+                .ignoresSafeArea()
             }
         }
     }
@@ -3184,6 +3410,7 @@ struct AetherStageApp: App {
             RootTabView(
                 logStore: container.logStore,
                 telemetry: container.telemetry,
+                bonjourScanner: container.bonjourScanner,
                 workspace: container.workspace,
                 stageManager: container.stageManager,
                 pipEngine: container.pipEngine,
@@ -3201,6 +3428,7 @@ struct AetherStageApp: App {
 final class AppContainer: ObservableObject {
     let logStore: StageLogStore
     let telemetry: SystemTelemetryManager
+    let bonjourScanner: BonjourPairingScanner
     let workspace: IPAWorkspaceManager
     let stageManager: WindowStageManager
     let canvasController: StageCanvasViewController
@@ -3210,6 +3438,7 @@ final class AppContainer: ObservableObject {
     init() {
         let logs = StageLogStore()
         let tel = SystemTelemetryManager(logStore: logs)
+        let bonjour = BonjourPairingScanner(logStore: logs)
         let ws = IPAWorkspaceManager(logStore: logs)
         let stage = WindowStageManager(logStore: logs)
         let canvas = StageCanvasViewController(stageManager: stage, workspaceManager: ws)
@@ -3218,11 +3447,12 @@ final class AppContainer: ObservableObject {
 
         self.logStore = logs
         self.telemetry = tel
+        self.bonjourScanner = bonjour
         self.workspace = ws
         self.stageManager = stage
         self.canvasController = canvas
         self.pipEngine = pip
         self.afkGovernor = afk
-        logs.log(.system, .info, "AetherStage đã khởi tạo (Native iOS 26 SDK).")
+        logs.log(.system, .info, "AetherStage v1.0.1 đã khởi tạo.")
     }
 }
