@@ -49,7 +49,6 @@ struct NativeDocumentPicker: UIViewControllerRepresentable {
                 parent.dismiss()
                 return
             }
-            // Dời ngay bản copy từ Inbox sang thư mục tạm do app quản lý để tránh iOS xóa sớm khi giải nén nền
             let ext = pickedURL.pathExtension
             let ownedName = "import_\(UUID().uuidString)" + (ext.isEmpty ? "" : ".\(ext)")
             let ownedURL = FileManager.default.temporaryDirectory.appendingPathComponent(ownedName)
@@ -61,7 +60,6 @@ struct NativeDocumentPicker: UIViewControllerRepresentable {
                 parent.dismiss()
                 parent.onPicked(ownedURL)
             } catch {
-                // Nếu không move được thì copy an toàn
                 do {
                     try FileManager.default.copyItem(at: pickedURL, to: ownedURL)
                     parent.dismiss()
@@ -257,7 +255,7 @@ struct InstalledIPAApp: Codable, Identifiable, Hashable, Sendable {
 }
 
 enum WindowContentKind: Codable, Hashable, Sendable {
-    case ipaInspector(appID: UUID)
+    case appWorkspace(appID: UUID)
     case webStage(urlString: String, title: String)
 }
 
@@ -323,7 +321,7 @@ enum StageLogSubsystem: String, CaseIterable, Codable, Sendable {
     case system = "SYS"
     case pairing = "PAIR"
     case tunnel = "TUN"
-    case macho = "MACHO"
+    case workspace = "APP"
     case stage = "STAGE"
     case pip = "PIP"
     case afk = "AFK"
@@ -364,7 +362,7 @@ enum AetherError: LocalizedError {
         case .keychainFailure(let s): return "Keychain OSStatus \(s)"
         case .invalidPairingPlist(let m): return "Pairing Plist không hợp lệ: \(m)"
         case .invalidCertificate(let m): return "Chứng chỉ X.509 lỗi: \(m)"
-        case .invalidMachO(let m): return "Mach-O lỗi: \(m)"
+        case .invalidMachO(let m): return "Gói ứng dụng không hợp lệ: \(m)"
         case .ipaExtractionFailed(let m): return "Giải nén IPA lỗi: \(m)"
         case .maxWindowsReached: return "Đã đạt tối đa 4 cửa sổ song song."
         }
@@ -545,20 +543,31 @@ enum PairingFileParser {
     }
 }
 
-// MARK: Real Bonjour Scanner (_remotepairing._tcp & _apple-mobdev2._tcp)
+// MARK: Fixed Bonjour Pairing Scanner (No -65569 DefunctConnection)
 
 @MainActor
 final class BonjourPairingScanner: ObservableObject {
     @Published private(set) var isScanning = false
     @Published private(set) var discoveredServices: [DiscoveredPairingService] = []
-    @Published private(set) var statusText = "Chưa quét"
+    @Published private(set) var statusText = "Sẵn sàng quét"
 
-    private var browsers: [NWBrowser] = []
+    private var browser: NWBrowser?
     private let queue = DispatchQueue(label: "com.aetherstage.bonjour")
     private let logStore: StageLogStore
+    private var bgObserver: NSObjectProtocol?
 
     init(logStore: StageLogStore) {
         self.logStore = logStore
+        bgObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didEnterBackgroundNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.isScanning else { return }
+                self.stop(reason: "Đã tạm dừng quét khi xuống nền")
+            }
+        }
     }
 
     func toggleScan() {
@@ -569,54 +578,82 @@ final class BonjourPairingScanner: ObservableObject {
         stop()
         discoveredServices.removeAll()
         isScanning = true
-        statusText = "Đang quét Bonjour cục bộ..."
+        statusText = "Đang quét _remotepairing._tcp..."
 
-        let types = ["_remotepairing._tcp", "_apple-mobdev2._tcp"]
-        for serviceType in types {
-            let browser = NWBrowser(for: .bonjour(type: serviceType, domain: nil), using: .tcp)
-            browser.stateUpdateHandler = { [weak self] state in
-                let message: String? = switch state {
-                case .ready: "Đang lắng nghe \(serviceType)..."
-                case .failed(let err): "Lỗi quét \(serviceType): \(err.localizedDescription)"
-                case .waiting(let err): "Chờ quyền mạng cục bộ: \(err.localizedDescription)"
-                default: nil
+        let params = NWParameters()
+        params.includePeerToPeer = true
+        let newBrowser = NWBrowser(for: .bonjour(type: "_remotepairing._tcp", domain: "local."), using: params)
+
+        newBrowser.stateUpdateHandler = { [weak self] state in
+            switch state {
+            case .ready:
+                Task { @MainActor [weak self] in
+                    self?.statusText = "Đang lắng nghe _remotepairing._tcp..."
                 }
-                if let message {
-                    Task { @MainActor [weak self] in
-                        self?.statusText = message
-                    }
+            case .waiting:
+                Task { @MainActor [weak self] in
+                    self?.statusText = "Chờ quyền Mạng cục bộ (Cài đặt → AetherStage → Mạng cục bộ)"
                 }
-            }
-            browser.browseResultsChangedHandler = { [weak self] results, _ in
-                let mapped: [DiscoveredPairingService] = results.compactMap { res in
-                    if case .service(let name, let type, let domain, _) = res.endpoint {
-                        return DiscoveredPairingService(name: name, type: type, domain: domain)
-                    }
-                    return nil
-                }
+            case .failed(let err):
+                let desc = err.localizedDescription
+                let isDefunct = desc.contains("-65569") || desc.contains("DefunctConnection")
                 Task { @MainActor [weak self] in
                     guard let self else { return }
-                    let others = self.discoveredServices.filter { $0.type != serviceType }
-                    self.discoveredServices = (others + mapped).sorted { $0.name < $1.name }
-                    if !mapped.isEmpty {
-                        self.logStore.log(.pairing, .info, "Tìm thấy \(mapped.count) dịch vụ \(serviceType)")
+                    self.cleanupBrowser()
+                    self.isScanning = false
+                    if isDefunct {
+                        self.statusText = self.discoveredServices.isEmpty
+                            ? "Phiên mDNS tạm ngắt — bấm Quét lại khi bật Wi-Fi / LocalDevVPN."
+                            : "Tìm thấy \(self.discoveredServices.count) dịch vụ (mDNS đã đóng phiên)."
+                    } else {
+                        self.statusText = "Tạm dừng quét: \(desc)"
                     }
+                    self.logStore.log(.pairing, .warn, "Bonjour dừng: \(desc)")
+                }
+            case .cancelled:
+                break
+            default:
+                break
+            }
+        }
+
+        newBrowser.browseResultsChangedHandler = { [weak self] results, _ in
+            let mapped: [DiscoveredPairingService] = results.compactMap { res in
+                if case .service(let name, let type, let domain, _) = res.endpoint {
+                    return DiscoveredPairingService(name: name, type: type, domain: domain)
+                }
+                return nil
+            }.sorted { $0.name < $1.name }
+
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.discoveredServices = mapped
+                if !mapped.isEmpty {
+                    self.statusText = "Tìm thấy \(mapped.count) dịch vụ Remote Pairing"
+                    self.logStore.log(.pairing, .info, "Tìm thấy \(mapped.count) dịch vụ _remotepairing._tcp")
                 }
             }
-            browser.start(queue: queue)
-            browsers.append(browser)
+        }
+
+        browser = newBrowser
+        newBrowser.start(queue: queue)
+    }
+
+    func stop(reason: String? = nil) {
+        cleanupBrowser()
+        isScanning = false
+        if let reason {
+            statusText = reason
+        } else {
+            statusText = discoveredServices.isEmpty ? "Đã dừng quét" : "Tìm thấy \(discoveredServices.count) dịch vụ"
         }
     }
 
-    func stop() {
-        for b in browsers {
-            b.stateUpdateHandler = nil
-            b.browseResultsChangedHandler = nil
-            b.cancel()
-        }
-        browsers.removeAll()
-        isScanning = false
-        statusText = discoveredServices.isEmpty ? "Đã dừng quét" : "Tìm thấy \(discoveredServices.count) dịch vụ"
+    private func cleanupBrowser() {
+        browser?.stateUpdateHandler = nil
+        browser?.browseResultsChangedHandler = nil
+        browser?.cancel()
+        browser = nil
     }
 }
 
@@ -889,7 +926,7 @@ final class SystemTelemetryManager: ObservableObject {
 }
 
 // =============================================================================
-// MARK: - MODULE 2: MACH-O 64-BIT INSPECTOR & ASYNC IPA WORKSPACE MANAGER
+// MARK: - MODULE 2: BINARY METADATA PARSER & ASYNC IPA WORKSPACE MANAGER
 // =============================================================================
 
 enum MachO64Inspector {
@@ -1136,6 +1173,10 @@ final class IPAWorkspaceManager: ObservableObject {
         rootURL.appendingPathComponent(app.workspaceDirName, isDirectory: true)
     }
 
+    func appBundleURL(for app: InstalledIPAApp) -> URL {
+        workspaceURL(for: app).appendingPathComponent(app.appBundleRelPath, isDirectory: true)
+    }
+
     func dataDirectoryURL(for app: InstalledIPAApp) -> URL {
         workspaceURL(for: app).appendingPathComponent("Data", isDirectory: true)
     }
@@ -1151,13 +1192,30 @@ final class IPAWorkspaceManager: ObservableObject {
         return nil
     }
 
-    func listWorkspaceEntries(for app: InstalledIPAApp) -> [String] {
-        let base = workspaceURL(for: app)
-        guard let enumerator = fm.enumerator(at: base, includingPropertiesForKeys: [.fileSizeKey], options: [.skipsHiddenFiles]) else { return [] }
+    func findEmbeddedHTMLURL(for app: InstalledIPAApp) -> URL? {
+        let bundle = appBundleURL(for: app)
+        let direct = bundle.appendingPathComponent("index.html")
+        if fm.fileExists(atPath: direct.path) { return direct }
+        guard let enumerator = fm.enumerator(at: bundle, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) else { return nil }
+        var checked = 0
+        for case let fileURL as URL in enumerator {
+            checked += 1
+            if fileURL.pathExtension.lowercased() == "html" { return fileURL }
+            if checked >= 150 { break }
+        }
+        return nil
+    }
+
+    func listDataFiles(for app: InstalledIPAApp) -> [String] {
+        let base = dataDirectoryURL(for: app)
+        guard let enumerator = fm.enumerator(at: base, includingPropertiesForKeys: [.isRegularFileKey], options: [.skipsHiddenFiles]) else { return [] }
         var items: [String] = []
         for case let fileURL as URL in enumerator {
-            items.append(fileURL.path.replacingOccurrences(of: base.path + "/", with: ""))
-            if items.count >= 200 { break }
+            let isFile = (try? fileURL.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) ?? false
+            if isFile {
+                items.append(fileURL.path.replacingOccurrences(of: base.path + "/", with: ""))
+            }
+            if items.count >= 150 { break }
         }
         return items.sorted()
     }
@@ -1218,7 +1276,7 @@ final class IPAWorkspaceManager: ObservableObject {
             let binaryURL = appBundle.appendingPathComponent(executable)
 
             await MainActor.run {
-                self.importStatusText = "Đang phân tích Mach-O của \(displayName)..."
+                self.importStatusText = "Đang hoàn tất gói \(displayName)..."
             }
 
             let report: MachOInspectionReport
@@ -1242,7 +1300,7 @@ final class IPAWorkspaceManager: ObservableObject {
 
         apps.insert(installed, at: 0)
         persistIndex()
-        logStore.log(.macho, .info, "Nhập IPA \(installed.displayName) (\(installed.bundleID)) | \(installed.machOReport.extractedArch)")
+        logStore.log(.workspace, .info, "Đã nhập \(installed.displayName) (\(installed.bundleID))")
         return installed
     }
 
@@ -1252,7 +1310,7 @@ final class IPAWorkspaceManager: ObservableObject {
         for sub in ["Documents", "Library/Caches", "Library/Preferences", "tmp"] {
             try? fm.createDirectory(at: dataDir.appendingPathComponent(sub, isDirectory: true), withIntermediateDirectories: true)
         }
-        logStore.log(.macho, .info, "Đã xóa /Data của \(app.displayName).")
+        logStore.log(.workspace, .info, "Đã xóa /Data của \(app.displayName).")
     }
 
     func deleteApp(_ app: InstalledIPAApp) {
@@ -1260,7 +1318,7 @@ final class IPAWorkspaceManager: ObservableObject {
         iconCache.removeValue(forKey: app.id)
         apps.removeAll { $0.id == app.id }
         persistIndex()
-        logStore.log(.macho, .warn, "Đã gỡ \(app.displayName).")
+        logStore.log(.workspace, .warn, "Đã gỡ \(app.displayName).")
     }
 
     private nonisolated static func extractBestIconOffMain(in appBundle: URL, plist: [String: Any], workspaceDir: URL) -> String? {
@@ -1338,16 +1396,16 @@ final class WindowStageManager: ObservableObject {
     private func bumpRevision() { revision &+= 1 }
 
     @discardableResult
-    func openIPAInspector(app: InstalledIPAApp) throws -> WindowSessionState {
+    func openAppWorkspace(app: InstalledIPAApp) throws -> WindowSessionState {
         if let existing = sessions.first(where: {
-            if case .ipaInspector(let id) = $0.content { return id == app.id }
+            if case .appWorkspace(let id) = $0.content { return id == app.id }
             return false
         }) {
             restoreAndFocus(id: existing.id)
             return existing
         }
         guard sessions.count < Self.maxConcurrentWindows else { throw AetherError.maxWindowsReached }
-        return appendSession(title: app.displayName, content: .ipaInspector(appID: app.id), geomKey: "ipa:\(app.bundleID)")
+        return appendSession(title: app.displayName, content: .appWorkspace(appID: app.id), geomKey: "ipa:\(app.bundleID)")
     }
 
     @discardableResult
@@ -1536,7 +1594,7 @@ final class WindowStageManager: ObservableObject {
 
     private func geometryKey(for s: WindowSessionState) -> String {
         switch s.content {
-        case .ipaInspector(let id): return "ipa:\(id.uuidString)"
+        case .appWorkspace(let id): return "ipa:\(id.uuidString)"
         case .webStage(_, let title): return "web:\(title)"
         }
     }
@@ -1554,18 +1612,20 @@ final class WindowStageManager: ObservableObject {
     }
 }
 
-// MARK: Isolated Web & IPA Inspector Content Controllers
+// MARK: Isolated Web Stage & Clean App Container Window (Mach-O Screen Hidden)
 
 final class IsolatedWebStageController: UIViewController, WKNavigationDelegate, UITextFieldDelegate {
     private let initialURLString: String
+    private let localFileURL: URL?
     private var webView: WKWebView!
     private let addressField = UITextField()
     private let progressView = UIProgressView(progressViewStyle: .bar)
     private var progressObservation: NSKeyValueObservation?
     private var isFrozen = false
 
-    init(urlString: String) {
+    init(urlString: String, localFileURL: URL? = nil) {
         self.initialURLString = urlString
+        self.localFileURL = localFileURL
         super.init(nibName: nil, bundle: nil)
     }
     required init?(coder: NSCoder) { fatalError() }
@@ -1595,7 +1655,7 @@ final class IsolatedWebStageController: UIViewController, WKNavigationDelegate, 
         let backBtn = makeBarButton(symbol: "chevron.left", action: #selector(goBack))
         let reloadBtn = makeBarButton(symbol: "arrow.clockwise", action: #selector(reloadPage))
 
-        addressField.text = initialURLString
+        addressField.text = localFileURL?.lastPathComponent ?? initialURLString
         addressField.font = .systemFont(ofSize: 12)
         addressField.textColor = .label
         addressField.backgroundColor = .tertiarySystemBackground
@@ -1643,7 +1703,12 @@ final class IsolatedWebStageController: UIViewController, WKNavigationDelegate, 
                 self.progressView.isHidden = p >= 1.0
             }
         }
-        loadURL(initialURLString)
+
+        if let localFileURL {
+            webView.loadFileURL(localFileURL, allowingReadAccessTo: localFileURL.deletingLastPathComponent())
+        } else {
+            loadURL(initialURLString)
+        }
     }
 
     func setMuted(_ muted: Bool) {
@@ -1685,71 +1750,139 @@ final class IsolatedWebStageController: UIViewController, WKNavigationDelegate, 
     }
 }
 
-struct IPAInspectorWindowView: View {
+struct AppWorkspaceWindowView: View {
     let app: InstalledIPAApp
-    let workspaceFiles: [String]
+    let icon: UIImage?
+    let dataFiles: [String]
+    let embeddedHTMLURL: URL?
+    let onLaunchWeb: (String) -> Void
+    let onLaunchEmbeddedHTML: (URL) -> Void
     let onResetData: () -> Void
-    @State private var tab = 0
+
+    @State private var companionURL = "https://"
+    @State private var showDataFiles = false
+    @State private var didReset = false
 
     var body: some View {
-        VStack(spacing: 0) {
-            Picker("", selection: $tab) {
-                Text("Mach-O").tag(0)
-                Text("Dylibs (\(app.machOReport.linkedDylibs.count))").tag(1)
-                Text("Classes (\(app.machOReport.totalObjcClassCount))").tag(2)
-                Text("Files").tag(3)
-            }
-            .pickerStyle(.segmented)
-            .padding(8)
-
-            List {
-                if tab == 0 {
-                    Section("Binary Info") {
-                        LabeledContent("Bundle ID", value: app.bundleID)
-                        LabeledContent("Executable", value: "\(app.executableName) (\(app.machOReport.extractedArch))")
-                        LabeledContent("Type", value: "\(app.machOReport.fileTypeName)\(app.machOReport.isFatUniversal ? " [Fat]" : "")")
-                        LabeledContent("MinOS / SDK", value: "\(app.machOReport.minOS) / \(app.machOReport.sdkVersion)")
-                        LabeledContent("Encrypted", value: app.machOReport.isEncrypted ? "YES" : "NO")
-                        LabeledContent("CodeSig", value: app.machOReport.hasCodeSignature ? "Present" : "Unsigned")
-                        LabeledContent("UUID", value: app.machOReport.uuidString)
-                    }
-                    Section("Segments (\(app.machOReport.segments.count))") {
-                        ForEach(app.machOReport.segments) { seg in
-                            LabeledContent(seg.name, value: "\(seg.sectionCount) sects • \(ByteCountFormatter.string(fromByteCount: Int64(seg.fileSize), countStyle: .memory))")
-                        }
-                    }
-                } else if tab == 1 {
-                    Section("Linked Dylibs") {
-                        ForEach(app.machOReport.linkedDylibs, id: \.self) { lib in
-                            Text(lib).font(.system(size: 11, design: .monospaced))
-                        }
-                    }
-                    if !app.machOReport.rpaths.isEmpty {
-                        Section("RPaths") {
-                            ForEach(app.machOReport.rpaths, id: \.self) { rp in
-                                Text(rp).font(.system(size: 11, design: .monospaced))
+        ScrollView {
+            VStack(spacing: 14) {
+                HStack(spacing: 12) {
+                    Group {
+                        if let icon {
+                            Image(uiImage: icon)
+                                .resizable()
+                                .scaledToFill()
+                        } else {
+                            ZStack {
+                                Color.white.opacity(0.12)
+                                Image(systemName: "app.fill")
+                                    .font(.title2)
+                                    .foregroundStyle(.white)
                             }
                         }
                     }
-                } else if tab == 2 {
-                    Section("Obj-C Classes (\(app.machOReport.objcClassSample.count)/\(app.machOReport.totalObjcClassCount))") {
-                        ForEach(app.machOReport.objcClassSample, id: \.self) { cls in
-                            Text(cls).font(.system(size: 11, design: .monospaced))
-                        }
+                    .frame(width: 54, height: 54)
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(app.displayName)
+                            .font(.headline)
+                            .lineLimit(1)
+                        Text("v\(app.version) • \(ByteCountFormatter.string(fromByteCount: app.totalSizeBytes, countStyle: .file))")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Text("Sandbox Độc Lập")
+                            .font(.caption2.bold())
+                            .foregroundStyle(.green)
                     }
-                } else {
-                    Section {
-                        Button("Reset /Data Sandbox", role: .destructive, action: onResetData)
+                    Spacer()
+                }
+                .padding(12)
+                .background(Color(white: 0.12), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Label("Giới hạn thực thi nhị phân iOS", systemImage: "info.circle.fill")
+                        .font(.caption.bold())
+                        .foregroundStyle(.orange)
+                    Text("AetherStage chạy thuần Swift không kèm lõi ký số/ZSign nên chưa thể khởi chạy trực tiếp nhị phân ứng dụng bên thứ 3 trong cửa sổ này. Bạn có thể mở Web/Cloud tương ứng trong cửa sổ hoặc quản lý dữ liệu Sandbox bên dưới.")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(12)
+                .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+
+                if let htmlURL = embeddedHTMLURL {
+                    Button {
+                        onLaunchEmbeddedHTML(htmlURL)
+                    } label: {
+                        Label("Mở giao diện HTML nội bộ của gói", systemImage: "safari.fill")
+                            .frame(maxWidth: .infinity)
                     }
-                    Section("Workspace Files") {
-                        ForEach(workspaceFiles, id: \.self) { f in
-                            Text(f).font(.system(size: 11, design: .monospaced))
+                    .buttonStyle(.borderedProminent)
+                }
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Mở Web / Cloud Stage cho cửa sổ này")
+                        .font(.caption.bold())
+                        .foregroundStyle(.secondary)
+                    HStack(spacing: 8) {
+                        TextField("https://...", text: $companionURL)
+                            .textFieldStyle(.roundedBorder)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .keyboardType(.URL)
+                            .font(.caption)
+                        Button("Mở") {
+                            onLaunchWeb(companionURL)
                         }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
                     }
                 }
+                .padding(12)
+                .background(Color(white: 0.12), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text("Thư mục /Data (\(dataFiles.count) tệp)")
+                            .font(.caption.bold())
+                        Spacer()
+                        Button(showDataFiles ? "Ẩn" : "Xem") {
+                            showDataFiles.toggle()
+                        }
+                        .font(.caption)
+                    }
+                    if showDataFiles {
+                        if dataFiles.isEmpty {
+                            Text("Thư mục /Data đang trống.")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        } else {
+                            ForEach(dataFiles.prefix(40), id: \.self) { path in
+                                Text(path)
+                                    .font(.system(size: 10, design: .monospaced))
+                                    .foregroundStyle(.secondary)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                        }
+                    }
+                    Button(role: .destructive) {
+                        onResetData()
+                        didReset = true
+                    } label: {
+                        Label(didReset ? "Đã xóa dữ liệu /Data" : "Reset dữ liệu /Data", systemImage: "arrow.counterclockwise")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+                .padding(12)
+                .background(Color(white: 0.12), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             }
-            .listStyle(.insetGrouped)
+            .padding(12)
         }
+        .background(Color.black)
     }
 }
 
@@ -2027,6 +2160,19 @@ final class StageCanvasViewController: UIViewController {
         }
     }
 
+    func replaceWindowContent(sessionID: UUID, with newVC: UIViewController) {
+        guard let container = containers[sessionID] else { return }
+        if let oldVC = childControllers.removeValue(forKey: sessionID) {
+            oldVC.willMove(toParent: nil)
+            oldVC.view.removeFromSuperview()
+            oldVC.removeFromParent()
+        }
+        addChild(newVC)
+        container.attachContentView(newVC.view)
+        newVC.didMove(toParent: self)
+        childControllers[sessionID] = newVC
+    }
+
     func activeWindowViewsForPiP() -> [(view: UIView, isActive: Bool, isFrozen: Bool)] {
         stageManager.visibleSessions.prefix(4).compactMap { s in
             guard let v = containers[s.id] else { return nil }
@@ -2050,12 +2196,29 @@ final class StageCanvasViewController: UIViewController {
         switch session.content {
         case .webStage(let urlString, _):
             return IsolatedWebStageController(urlString: urlString)
-        case .ipaInspector(let appID):
+        case .appWorkspace(let appID):
             if let app = workspaceManager.apps.first(where: { $0.id == appID }) {
-                let files = workspaceManager.listWorkspaceEntries(for: app)
-                return UIHostingController(rootView: IPAInspectorWindowView(app: app, workspaceFiles: files) { [weak workspaceManager] in
-                    workspaceManager?.resetAppData(for: app)
-                })
+                let dataFiles = workspaceManager.listDataFiles(for: app)
+                let htmlURL = workspaceManager.findEmbeddedHTMLURL(for: app)
+                let icon = workspaceManager.iconImage(for: app)
+                let view = AppWorkspaceWindowView(
+                    app: app,
+                    icon: icon,
+                    dataFiles: dataFiles,
+                    embeddedHTMLURL: htmlURL,
+                    onLaunchWeb: { [weak self] urlStr in
+                        let vc = IsolatedWebStageController(urlString: urlStr)
+                        self?.replaceWindowContent(sessionID: session.id, with: vc)
+                    },
+                    onLaunchEmbeddedHTML: { [weak self] fileURL in
+                        let vc = IsolatedWebStageController(urlString: fileURL.absoluteString, localFileURL: fileURL)
+                        self?.replaceWindowContent(sessionID: session.id, with: vc)
+                    },
+                    onResetData: { [weak workspaceManager] in
+                        workspaceManager?.resetAppData(for: app)
+                    }
+                )
+                return UIHostingController(rootView: view)
             }
             return UIHostingController(rootView: Text("Workspace không tồn tại").foregroundStyle(.secondary))
         }
@@ -2722,7 +2885,7 @@ struct RootTabView: View {
     }
 }
 
-// MARK: Tab 2 — My Apps (LiveContainer Style + Fixed Native Document Picker)
+// MARK: Tab 2 — My Apps (LiveContainer Style + Hidden Mach-O Screen)
 
 struct MyAppsTabView: View {
     @ObservedObject var workspace: IPAWorkspaceManager
@@ -2773,7 +2936,7 @@ struct MyAppsTabView: View {
                                 icon: workspace.iconImage(for: app),
                                 onRun: {
                                     do {
-                                        try stageManager.openIPAInspector(app: app)
+                                        try stageManager.openAppWorkspace(app: app)
                                         onOpenStage()
                                     } catch { onError(error.localizedDescription) }
                                 },
@@ -3141,7 +3304,7 @@ struct ConsoleLogDetailView: View {
     }
 }
 
-// MARK: Tab 4 — Settings (Pairing, Bonjour Discovery & Tunnel)
+// MARK: Tab 4 — Settings (Pairing, Fixed Bonjour Discovery & Tunnel)
 
 struct SettingsTabView: View {
     @ObservedObject var telemetry: SystemTelemetryManager
@@ -3194,7 +3357,7 @@ struct SettingsTabView: View {
                 } header: {
                     Text("Remote Pairing Discovery (iOS 17–26)")
                 } footer: {
-                    Text("Quét dịch vụ _remotepairing._tcp và _apple-mobdev2._tcp trên mạng nội bộ/LocalDevVPN. Lưu ý: iOS SDK thuần không cho phép tự phát mã 6 số trực tiếp sang Cài đặt → Nhà phát triển nếu không nhúng lõi giao thức SRP-6a/TLV8 (thư viện Rust idevice).")
+                    Text("Chỉ quét dịch vụ _remotepairing._tcp trên mạng nội bộ/LocalDevVPN để tránh lỗi mDNS -65569. Để ghép nối tệp Pairing, tạo tệp .mobiledevicepairing 1 lần trên máy tính rồi nhập ở mục bên dưới.")
                 }
 
                 Section("Loopback / LocalDevVPN Tunnel") {
@@ -3265,6 +3428,9 @@ struct SettingsTabView: View {
                 portText = "\(telemetry.tunnelConfig.port)"
                 useTLS = telemetry.tunnelConfig.useTLS
             }
+            .onDisappear {
+                if bonjourScanner.isScanning { bonjourScanner.stop() }
+            }
             .sheet(isPresented: $showPairingPicker) {
                 NativeDocumentPicker(
                     contentTypes: [.item],
@@ -3310,7 +3476,7 @@ struct SearchTabView: View {
                             icon: workspace.iconImage(for: app),
                             onRun: {
                                 do {
-                                    try stageManager.openIPAInspector(app: app)
+                                    try stageManager.openAppWorkspace(app: app)
                                     onOpenStage()
                                 } catch { onError(error.localizedDescription) }
                             },
@@ -3453,6 +3619,6 @@ final class AppContainer: ObservableObject {
         self.canvasController = canvas
         self.pipEngine = pip
         self.afkGovernor = afk
-        logs.log(.system, .info, "AetherStage v1.0.1 đã khởi tạo.")
+        logs.log(.system, .info, "AetherStage v1.0.2 đã khởi tạo.")
     }
 }
