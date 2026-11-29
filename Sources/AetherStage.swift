@@ -17,6 +17,119 @@ import UniformTypeIdentifiers
 import ZIPFoundation
 
 // =============================================================================
+// MARK: - iOS 26 LIQUID GLASS DESIGN SYSTEM
+// =============================================================================
+
+struct LiquidGlassModifier<S: InsettableShape>: ViewModifier {
+    let shape: S
+    let tint: Color
+    let material: Material
+    let elevation: CGFloat
+
+    func body(content: Content) -> some View {
+        content
+            .background(material, in: shape)
+            .overlay {
+                shape
+                    .fill(
+                        LinearGradient(
+                            colors: [
+                                Color.white.opacity(0.16),
+                                Color.white.opacity(0.03),
+                                Color.clear,
+                                tint.opacity(0.08)
+                            ],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                    )
+                    .allowsHitTesting(false)
+            }
+            .overlay {
+                shape
+                    .strokeBorder(
+                        LinearGradient(
+                            colors: [
+                                Color.white.opacity(0.45),
+                                Color.white.opacity(0.12),
+                                tint.opacity(0.32)
+                            ],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        ),
+                        lineWidth: 0.9
+                    )
+                    .allowsHitTesting(false)
+            }
+            .shadow(color: Color.black.opacity(0.42), radius: elevation, x: 0, y: elevation * 0.55)
+    }
+}
+
+extension View {
+    func liquidGlass<S: InsettableShape>(
+        in shape: S,
+        tint: Color = .white,
+        material: Material = .ultraThinMaterial,
+        elevation: CGFloat = 16
+    ) -> some View {
+        modifier(LiquidGlassModifier(shape: shape, tint: tint, material: material, elevation: elevation))
+    }
+}
+
+struct GlassPressButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.94 : 1.0)
+            .opacity(configuration.isPressed ? 0.85 : 1.0)
+            .animation(.spring(response: 0.24, dampingFraction: 0.72), value: configuration.isPressed)
+    }
+}
+
+struct LiquidGlassAmbientCanvas: View {
+    var body: some View {
+        ZStack {
+            LinearGradient(
+                colors: [
+                    Color(red: 0.03, green: 0.05, blue: 0.10),
+                    Color(red: 0.02, green: 0.03, blue: 0.06),
+                    Color(red: 0.01, green: 0.02, blue: 0.04)
+                ],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+            RadialGradient(
+                colors: [Color.cyan.opacity(0.20), Color.clear],
+                center: .topLeading,
+                startRadius: 20,
+                endRadius: 340
+            )
+            RadialGradient(
+                colors: [Color.indigo.opacity(0.24), Color.clear],
+                center: .bottomTrailing,
+                startRadius: 30,
+                endRadius: 380
+            )
+            RadialGradient(
+                colors: [Color.blue.opacity(0.12), Color.clear],
+                center: .center,
+                startRadius: 10,
+                endRadius: 280
+            )
+        }
+        .ignoresSafeArea()
+    }
+}
+
+enum HapticFeedback {
+    @MainActor static func light() {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+    }
+    @MainActor static func soft() {
+        UIImpactFeedbackGenerator(style: .soft).impactOccurred()
+    }
+}
+
+// =============================================================================
 // MARK: - MODULE 1: MODELS, KEYCHAIN VAULT, PAIRING PARSER & SYSTEM TELEMETRY
 // =============================================================================
 
@@ -111,15 +224,15 @@ enum TunnelProbeState: Equatable, Sendable {
     var badgeText: String {
         switch self {
         case .idle: return "IDLE"
-        case .probing: return "PROBE..."
+        case .probing: return "PROBE"
         case .connected(let rtt, _): return String(format: "%.0fms", rtt)
-        case .failed: return "OFFLINE"
+        case .failed: return "OFF"
         }
     }
 
     var color: Color {
         switch self {
-        case .idle: return .gray
+        case .idle: return .secondary
         case .probing: return .yellow
         case .connected: return .cyan
         case .failed: return .red
@@ -1144,7 +1257,7 @@ final class IPAWorkspaceManager: ObservableObject {
 }
 
 // =============================================================================
-// MARK: - MODULE 3: FLOATING DESKTOP WINDOWS & METAL MULTI-CAM PIP ENGINE
+// MARK: - MODULE 3: FLOATING LIQUID GLASS WINDOWS & METAL MULTI-CAM PIP
 // =============================================================================
 
 @MainActor
@@ -1153,12 +1266,15 @@ final class WindowStageManager: ObservableObject {
 
     @Published var sessions: [WindowSessionState] = []
     @Published var activeSessionID: UUID?
-    @Published var canvasSize: CGSize = CGSize(width: 390, height: 680)
+    @Published var canvasSize: CGSize = CGSize(width: 390, height: 780)
     @Published private(set) var revision: Int = 0
 
     private let logStore: StageLogStore
     private let geometryURL: URL
     private var savedGeometries: [String: SavedWindowGeometry] = [:]
+
+    private let layoutTopInset: CGFloat = 108
+    private let layoutBottomInset: CGFloat = 94
 
     init(logStore: StageLogStore) {
         self.logStore = logStore
@@ -1201,10 +1317,11 @@ final class WindowStageManager: ObservableObject {
 
     private func appendSession(title: String, content: WindowContentKind, geomKey: String) -> WindowSessionState {
         let nextZ = (sessions.map(\.zIndex).max() ?? 0) + 1
-        let defaultW = min(max(240, canvasSize.width * 0.78), max(240, canvasSize.width - 24))
-        let defaultH = min(max(280, canvasSize.height * 0.52), max(280, canvasSize.height - 32))
-        let offset = CGFloat(sessions.count) * 22.0
-        var frame = CGRect(x: 12 + offset, y: 16 + offset, width: defaultW, height: defaultH)
+        let usableH = max(240, canvasSize.height - layoutTopInset - layoutBottomInset)
+        let defaultW = min(max(250, canvasSize.width * 0.84), max(250, canvasSize.width - 20))
+        let defaultH = min(max(290, usableH * 0.68), usableH)
+        let offset = CGFloat(sessions.count) * 20.0
+        var frame = CGRect(x: 10 + offset, y: layoutTopInset + offset, width: defaultW, height: defaultH)
         var pinned = false
 
         if let saved = savedGeometries[geomKey] {
@@ -1216,13 +1333,14 @@ final class WindowStageManager: ObservableObject {
             id: UUID(),
             title: title,
             content: content,
-            frame: frame,
+            frame: clampFrame(frame),
             zIndex: nextZ,
             isPinned: pinned
         )
         sessions.append(session)
         activeSessionID = session.id
         bumpRevision()
+        HapticFeedback.light()
         logStore.log(.stage, .info, "Mở cửa sổ '\(title)' (\(sessions.count)/\(Self.maxConcurrentWindows))")
         return session
     }
@@ -1244,6 +1362,7 @@ final class WindowStageManager: ObservableObject {
         sessions[idx].lastInteractionAt = Date()
         activeSessionID = id
         bumpRevision()
+        HapticFeedback.soft()
     }
 
     func updateFrame(id: UUID, frame: CGRect) {
@@ -1266,18 +1385,21 @@ final class WindowStageManager: ObservableObject {
         }
         saveGeometry(for: sessions[idx])
         bumpRevision()
+        HapticFeedback.light()
     }
 
     func toggleMute(id: UUID) {
         guard let idx = sessions.firstIndex(where: { $0.id == id }) else { return }
         sessions[idx].isMuted.toggle()
         bumpRevision()
+        HapticFeedback.soft()
     }
 
     func toggleFreeze(id: UUID) {
         guard let idx = sessions.firstIndex(where: { $0.id == id }) else { return }
         sessions[idx].isFrozen.toggle()
         bumpRevision()
+        HapticFeedback.light()
         logStore.log(.stage, .info, "\(sessions[idx].isFrozen ? "Đóng băng" : "Tiếp tục") cửa sổ '\(sessions[idx].title)'")
     }
 
@@ -1285,22 +1407,25 @@ final class WindowStageManager: ObservableObject {
         guard let idx = sessions.firstIndex(where: { $0.id == id }) else { return }
         sessions[idx].isMinimized.toggle()
         bumpRevision()
+        HapticFeedback.soft()
     }
 
     func toggleMaximize(id: UUID) {
         guard let idx = sessions.firstIndex(where: { $0.id == id }) else { return }
+        let usableH = max(240, canvasSize.height - layoutTopInset - layoutBottomInset)
         if sessions[idx].isMaximized {
             if let old = sessions[idx].restoredFrame { sessions[idx].frame = clampFrame(old) }
             sessions[idx].isMaximized = false
         } else {
             sessions[idx].restoredFrame = sessions[idx].frame
-            sessions[idx].frame = CGRect(x: 6, y: 6, width: max(180, canvasSize.width - 12), height: max(220, canvasSize.height - 12))
+            sessions[idx].frame = CGRect(x: 8, y: layoutTopInset, width: max(180, canvasSize.width - 16), height: usableH)
             sessions[idx].isMaximized = true
         }
         let maxZ = sessions.map(\.zIndex).max() ?? 0
         sessions[idx].zIndex = maxZ + 1
         activeSessionID = id
         bumpRevision()
+        HapticFeedback.light()
     }
 
     func close(id: UUID) {
@@ -1312,57 +1437,59 @@ final class WindowStageManager: ObservableObject {
             activeSessionID = visibleSessions.last?.id
         }
         bumpRevision()
+        HapticFeedback.soft()
     }
 
     func applyLayout(_ preset: StageLayoutPreset) {
         let activeIDs = sessions.indices.filter { !sessions[$0].isMinimized }
         guard !activeIDs.isEmpty else { return }
         let w = max(200, canvasSize.width)
-        let h = max(240, canvasSize.height)
+        let usableH = max(240, canvasSize.height - layoutTopInset - layoutBottomInset)
         let pad: CGFloat = 8
 
         for (order, idx) in activeIDs.enumerated() {
             sessions[idx].isMaximized = false
             switch preset {
             case .cascade:
-                let cw = min(w - 28, max(220, w * 0.80))
-                let ch = min(h - 40, max(240, h * 0.56))
-                let step = CGFloat(order) * 24
-                sessions[idx].frame = clampFrame(CGRect(x: pad + step, y: pad + step, width: cw, height: ch))
+                let cw = min(w - 28, max(220, w * 0.84))
+                let ch = min(usableH - 36, max(240, usableH * 0.68))
+                let step = CGFloat(order) * 22
+                sessions[idx].frame = clampFrame(CGRect(x: pad + step, y: layoutTopInset + step, width: cw, height: ch))
             case .split1x2:
                 let count = max(1, min(activeIDs.count, 2))
-                let rowH = (h - pad * CGFloat(count + 1)) / CGFloat(count)
+                let rowH = (usableH - pad * CGFloat(count - 1)) / CGFloat(count)
                 let row = order % count
-                sessions[idx].frame = CGRect(x: pad, y: pad + CGFloat(row) * (rowH + pad), width: w - pad * 2, height: max(220, rowH))
+                sessions[idx].frame = CGRect(x: pad, y: layoutTopInset + CGFloat(row) * (rowH + pad), width: w - pad * 2, height: max(200, rowH))
             case .quad2x2:
-                let colW = max(180, (w - pad * 3) / 2)
-                let rowH = max(220, (h - pad * 3) / 2)
+                let colW = max(168, (w - pad * 3) / 2)
+                let rowH = max(200, (usableH - pad) / 2)
                 let col = order % 2
                 let row = (order / 2) % 2
                 sessions[idx].frame = CGRect(
                     x: pad + CGFloat(col) * (colW + pad),
-                    y: pad + CGFloat(row) * (rowH + pad),
+                    y: layoutTopInset + CGFloat(row) * (rowH + pad),
                     width: colW,
                     height: rowH
                 )
             case .focusStrip:
                 if order == 0 {
-                    sessions[idx].frame = CGRect(x: pad, y: pad, width: w - pad * 2, height: max(220, h * 0.65 - pad))
+                    sessions[idx].frame = CGRect(x: pad, y: layoutTopInset, width: w - pad * 2, height: max(220, usableH * 0.62))
                 } else {
                     let stripCount = max(1, activeIDs.count - 1)
-                    let itemW = max(180, (w - pad * CGFloat(stripCount + 1)) / CGFloat(stripCount))
-                    let topY = h * 0.65 + pad
+                    let itemW = max(168, (w - pad * CGFloat(stripCount + 1)) / CGFloat(stripCount))
+                    let topY = layoutTopInset + usableH * 0.62 + pad
                     sessions[idx].frame = clampFrame(CGRect(
                         x: pad + CGFloat(order - 1) * (itemW + pad),
                         y: topY,
                         width: itemW,
-                        height: max(220, h - topY - pad)
+                        height: max(190, (layoutTopInset + usableH) - topY)
                     ))
                 }
             }
             saveGeometry(for: sessions[idx])
         }
         bumpRevision()
+        HapticFeedback.light()
         logStore.log(.stage, .info, "Áp dụng bố cục \(preset.rawValue)")
     }
 
@@ -1394,12 +1521,14 @@ final class WindowStageManager: ObservableObject {
     }
 
     func clampFrame(_ f: CGRect) -> CGRect {
-        let maxW = max(180, canvasSize.width - 8)
-        let maxH = max(220, canvasSize.height - 8)
-        let w = min(max(180, f.width), maxW)
-        let h = min(max(220, f.height), maxH)
-        let x = min(max(4, f.origin.x), max(4, canvasSize.width - w - 4))
-        let y = min(max(4, f.origin.y), max(4, canvasSize.height - h - 4))
+        let maxW = max(168, canvasSize.width - 12)
+        let maxH = max(200, canvasSize.height - 108)
+        let w = min(max(168, f.width), maxW)
+        let h = min(max(200, f.height), maxH)
+        let x = min(max(6, f.origin.x), max(6, canvasSize.width - w - 6))
+        let minY: CGFloat = 54
+        let maxY: CGFloat = max(minY, canvasSize.height - layoutBottomInset - 54)
+        let y = min(max(minY, f.origin.y), maxY)
         return CGRect(x: x, y: y, width: w, height: h)
     }
 
@@ -1446,7 +1575,7 @@ final class IsolatedWebStageController: UIViewController, WKNavigationDelegate, 
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = UIColor(red: 0.06, green: 0.07, blue: 0.09, alpha: 1)
+        view.backgroundColor = .clear
 
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
@@ -1456,33 +1585,35 @@ final class IsolatedWebStageController: UIViewController, WKNavigationDelegate, 
         webView = WKWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = self
         webView.isOpaque = false
-        webView.backgroundColor = view.backgroundColor
+        webView.backgroundColor = UIColor.black.withAlphaComponent(0.25)
         webView.translatesAutoresizingMaskIntoConstraints = false
 
         let bar = UIStackView()
         bar.axis = .horizontal
         bar.spacing = 6
         bar.alignment = .center
-        bar.layoutMargins = UIEdgeInsets(top: 4, left: 6, bottom: 4, right: 6)
+        bar.layoutMargins = UIEdgeInsets(top: 5, left: 8, bottom: 5, right: 8)
         bar.isLayoutMarginsRelativeArrangement = true
-        bar.backgroundColor = UIColor(white: 0.12, alpha: 1)
+        bar.backgroundColor = UIColor.white.withAlphaComponent(0.05)
         bar.translatesAutoresizingMaskIntoConstraints = false
 
         let backBtn = makeBarButton(symbol: "chevron.left", action: #selector(goBack))
         let reloadBtn = makeBarButton(symbol: "arrow.clockwise", action: #selector(reloadPage))
 
         addressField.text = initialURLString
-        addressField.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
+        addressField.font = .systemFont(ofSize: 11, weight: .medium)
         addressField.textColor = .white
-        addressField.backgroundColor = UIColor(white: 0.18, alpha: 1)
-        addressField.layer.cornerRadius = 6
-        addressField.leftView = UIView(frame: CGRect(x: 0, y: 0, width: 6, height: 1))
+        addressField.backgroundColor = UIColor.white.withAlphaComponent(0.11)
+        addressField.layer.cornerRadius = 11
+        addressField.layer.cornerCurve = .continuous
+        addressField.leftView = UIView(frame: CGRect(x: 0, y: 0, width: 9, height: 1))
         addressField.leftViewMode = .always
         addressField.autocapitalizationType = .none
         addressField.autocorrectionType = .no
         addressField.keyboardType = .URL
         addressField.returnKeyType = .go
         addressField.delegate = self
+        addressField.heightAnchor.constraint(equalToConstant: 24).isActive = true
 
         bar.addArrangedSubview(backBtn)
         bar.addArrangedSubview(addressField)
@@ -1490,6 +1621,7 @@ final class IsolatedWebStageController: UIViewController, WKNavigationDelegate, 
 
         progressView.translatesAutoresizingMaskIntoConstraints = false
         progressView.tintColor = .systemCyan
+        progressView.trackTintColor = .clear
 
         view.addSubview(bar)
         view.addSubview(progressView)
@@ -1499,7 +1631,7 @@ final class IsolatedWebStageController: UIViewController, WKNavigationDelegate, 
             bar.topAnchor.constraint(equalTo: view.topAnchor),
             bar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             bar.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            bar.heightAnchor.constraint(equalToConstant: 32),
+            bar.heightAnchor.constraint(equalToConstant: 34),
 
             progressView.topAnchor.constraint(equalTo: bar.bottomAnchor),
             progressView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
@@ -1539,9 +1671,12 @@ final class IsolatedWebStageController: UIViewController, WKNavigationDelegate, 
 
     private func makeBarButton(symbol: String, action: Selector) -> UIButton {
         let btn = UIButton(type: .system)
-        btn.setImage(UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold)), for: .normal)
-        btn.tintColor = .systemCyan
+        btn.setImage(UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold)), for: .normal)
+        btn.tintColor = .white.withAlphaComponent(0.9)
+        btn.backgroundColor = UIColor.white.withAlphaComponent(0.10)
+        btn.layer.cornerRadius = 12
         btn.widthAnchor.constraint(equalToConstant: 24).isActive = true
+        btn.heightAnchor.constraint(equalToConstant: 24).isActive = true
         btn.addTarget(self, action: action, for: .touchUpInside)
         return btn
     }
@@ -1583,37 +1718,50 @@ struct IPAInspectorWindowView: View {
                 Text("Files").tag(3)
             }
             .pickerStyle(.segmented)
-            .padding(6)
+            .padding(8)
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 6) {
                     if tab == 0 {
-                        infoRow("Bundle ID", app.bundleID)
-                        infoRow("Executable", "\(app.executableName) (\(app.machOReport.extractedArch))")
-                        infoRow("File Type", "\(app.machOReport.fileTypeName)\(app.machOReport.isFatUniversal ? " [Fat]" : "")")
-                        infoRow("UUID", app.machOReport.uuidString)
-                        infoRow("MinOS / SDK", "\(app.machOReport.minOS) / \(app.machOReport.sdkVersion)")
-                        infoRow("Encrypted", app.machOReport.isEncrypted ? "YES (FairPlay)" : "NO")
-                        infoRow("CodeSig", app.machOReport.hasCodeSignature ? "Present" : "Unsigned")
-                        infoRow("Binary Size", ByteCountFormatter.string(fromByteCount: Int64(app.machOReport.binarySizeBytes), countStyle: .file))
-                        Divider().background(Color.white.opacity(0.15))
+                        VStack(alignment: .leading, spacing: 5) {
+                            infoRow("Bundle ID", app.bundleID)
+                            infoRow("Executable", "\(app.executableName) (\(app.machOReport.extractedArch))")
+                            infoRow("File Type", "\(app.machOReport.fileTypeName)\(app.machOReport.isFatUniversal ? " [Fat]" : "")")
+                            infoRow("UUID", app.machOReport.uuidString)
+                            infoRow("MinOS / SDK", "\(app.machOReport.minOS) / \(app.machOReport.sdkVersion)")
+                            infoRow("Encrypted", app.machOReport.isEncrypted ? "YES (FairPlay)" : "NO")
+                            infoRow("CodeSig", app.machOReport.hasCodeSignature ? "Present" : "Unsigned")
+                            infoRow("Binary Size", ByteCountFormatter.string(fromByteCount: Int64(app.machOReport.binarySizeBytes), countStyle: .file))
+                        }
+                        .padding(10)
+                        .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+
                         Text("Segments (\(app.machOReport.segments.count))")
                             .font(.caption.bold()).foregroundStyle(.cyan)
-                        ForEach(app.machOReport.segments) { seg in
-                            HStack {
-                                Text(seg.name).font(.system(size: 10, design: .monospaced))
-                                Spacer()
-                                Text("\(seg.sectionCount) sects | \(ByteCountFormatter.string(fromByteCount: Int64(seg.fileSize), countStyle: .memory))")
-                                    .font(.system(size: 10, design: .monospaced)).foregroundStyle(.secondary)
+                            .padding(.top, 4)
+                        VStack(spacing: 4) {
+                            ForEach(app.machOReport.segments) { seg in
+                                HStack {
+                                    Text(seg.name).font(.system(size: 10, weight: .semibold, design: .monospaced))
+                                    Spacer()
+                                    Text("\(seg.sectionCount) sects • \(ByteCountFormatter.string(fromByteCount: Int64(seg.fileSize), countStyle: .memory))")
+                                        .font(.system(size: 10, design: .monospaced)).foregroundStyle(.secondary)
+                                }
+                                .padding(.horizontal, 10).padding(.vertical, 6)
+                                .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                             }
                         }
                     } else if tab == 1 {
                         ForEach(app.machOReport.linkedDylibs, id: \.self) { lib in
-                            Text(lib).font(.system(size: 10, design: .monospaced)).foregroundStyle(.white.opacity(0.9))
+                            Text(lib)
+                                .font(.system(size: 10, design: .monospaced))
+                                .foregroundStyle(.white.opacity(0.9))
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.horizontal, 8).padding(.vertical, 5)
+                                .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                         }
                         if !app.machOReport.rpaths.isEmpty {
-                            Divider().background(Color.white.opacity(0.15))
-                            Text("RPaths").font(.caption.bold()).foregroundStyle(.orange)
+                            Text("RPaths").font(.caption.bold()).foregroundStyle(.orange).padding(.top, 4)
                             ForEach(app.machOReport.rpaths, id: \.self) { rp in
                                 Text(rp).font(.system(size: 10, design: .monospaced)).foregroundStyle(.orange)
                             }
@@ -1626,16 +1774,17 @@ struct IPAInspectorWindowView: View {
                         }
                     } else {
                         Button("Reset /Data Sandbox", role: .destructive, action: onResetData)
-                            .buttonStyle(.bordered).controlSize(.mini)
+                            .buttonStyle(.bordered).controlSize(.small)
                         ForEach(workspaceFiles, id: \.self) { f in
-                            Text(f).font(.system(size: 10, design: .monospaced)).foregroundStyle(.white.opacity(0.8))
+                            Text(f).font(.system(size: 10, design: .monospaced)).foregroundStyle(.white.opacity(0.82))
                         }
                     }
                 }
-                .padding(8)
+                .padding(.horizontal, 10)
+                .padding(.bottom, 12)
             }
         }
-        .background(Color(red: 0.05, green: 0.06, blue: 0.08))
+        .background(Color.clear)
     }
 
     private func infoRow(_ k: String, _ v: String) -> some View {
@@ -1647,11 +1796,15 @@ struct IPAInspectorWindowView: View {
     }
 }
 
-// MARK: Floating Window Container View (120Hz Drag / Resize / Snap)
+// MARK: Floating Liquid Glass Window Container (Concentric 24pt + Elevation Shadow)
 
 final class FloatingWindowContainerView: UIView {
     let sessionID: UUID
-    private let titleBar = UIVisualEffectView(effect: UIBlurEffect(style: .systemChromeMaterialDark))
+
+    private let glassShell = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterialDark))
+    private let topSheenLine = UIView()
+    private let titleBar = UIView()
+    private let titleDivider = UIView()
     private let titleLabel = UILabel()
     private let statusBadge = UILabel()
     private let pinBtn = UIButton(type: .system)
@@ -1660,11 +1813,12 @@ final class FloatingWindowContainerView: UIView {
     private let minBtn = UIButton(type: .system)
     private let closeBtn = UIButton(type: .system)
     private let contentHost = UIView()
-    private let freezeOverlay = UIVisualEffectView(effect: UIBlurEffect(style: .dark))
+    private let freezeOverlay = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterialDark))
     private let resizeHandle = UIView()
 
     private var dragOrigin = CGPoint.zero
     private var resizeStartSize = CGSize.zero
+    private let cornerRadius: CGFloat = 24
 
     var onFocus: (() -> Void)?
     var onFrameChanged: ((CGRect) -> Void)?
@@ -1683,86 +1837,142 @@ final class FloatingWindowContainerView: UIView {
     }
     required init?(coder: NSCoder) { fatalError() }
 
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        layer.shadowPath = UIBezierPath(roundedRect: bounds, cornerRadius: cornerRadius).cgPath
+    }
+
     private func setupUI() {
-        backgroundColor = UIColor(red: 0.06, green: 0.07, blue: 0.09, alpha: 0.96)
-        layer.cornerRadius = 14
-        layer.borderWidth = 1.5
-        layer.borderColor = UIColor.white.withAlphaComponent(0.2).cgColor
-        clipsToBounds = true
+        backgroundColor = .clear
+        clipsToBounds = false
+        layer.shadowColor = UIColor.black.cgColor
+        layer.shadowOpacity = 0.55
+        layer.shadowRadius = 22
+        layer.shadowOffset = CGSize(width: 0, height: 12)
+
+        glassShell.translatesAutoresizingMaskIntoConstraints = false
+        glassShell.layer.cornerRadius = cornerRadius
+        glassShell.layer.cornerCurve = .continuous
+        glassShell.layer.borderWidth = 1.0
+        glassShell.layer.borderColor = UIColor.white.withAlphaComponent(0.28).cgColor
+        glassShell.clipsToBounds = true
+        addSubview(glassShell)
+
+        let root = glassShell.contentView
+
+        topSheenLine.translatesAutoresizingMaskIntoConstraints = false
+        topSheenLine.backgroundColor = UIColor.white.withAlphaComponent(0.24)
+        root.addSubview(topSheenLine)
 
         titleBar.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(titleBar)
+        titleBar.backgroundColor = UIColor.white.withAlphaComponent(0.06)
+        root.addSubview(titleBar)
 
-        titleLabel.font = .systemFont(ofSize: 12, weight: .semibold)
+        titleDivider.translatesAutoresizingMaskIntoConstraints = false
+        titleDivider.backgroundColor = UIColor.white.withAlphaComponent(0.12)
+        root.addSubview(titleDivider)
+
+        titleLabel.font = .systemFont(ofSize: 13, weight: .semibold)
         titleLabel.textColor = .white
         titleLabel.lineBreakMode = .byTruncatingTail
 
         statusBadge.font = .monospacedSystemFont(ofSize: 9, weight: .bold)
         statusBadge.textColor = .systemCyan
-        statusBadge.backgroundColor = UIColor.systemCyan.withAlphaComponent(0.16)
-        statusBadge.layer.cornerRadius = 4
+        statusBadge.backgroundColor = UIColor.systemCyan.withAlphaComponent(0.18)
+        statusBadge.layer.cornerRadius = 8
+        statusBadge.layer.cornerCurve = .continuous
         statusBadge.clipsToBounds = true
         statusBadge.textAlignment = .center
         statusBadge.widthAnchor.constraint(greaterThanOrEqualToConstant: 42).isActive = true
+        statusBadge.heightAnchor.constraint(equalToConstant: 18).isActive = true
 
-        configureIconButton(pinBtn, symbol: "pin", tint: .systemGray, action: #selector(tapPin))
-        configureIconButton(muteBtn, symbol: "speaker.wave.2", tint: .systemGray, action: #selector(tapMute))
-        configureIconButton(freezeBtn, symbol: "snowflake", tint: .systemGray, action: #selector(tapFreeze))
-        configureIconButton(minBtn, symbol: "minus", tint: .systemYellow, action: #selector(tapMin))
-        configureIconButton(closeBtn, symbol: "xmark", tint: .systemRed, action: #selector(tapClose))
+        configureGlassCircleButton(pinBtn, symbol: "pin", tint: .white.withAlphaComponent(0.75), action: #selector(tapPin))
+        configureGlassCircleButton(muteBtn, symbol: "speaker.wave.2", tint: .white.withAlphaComponent(0.75), action: #selector(tapMute))
+        configureGlassCircleButton(freezeBtn, symbol: "snowflake", tint: .white.withAlphaComponent(0.75), action: #selector(tapFreeze))
+        configureGlassCircleButton(minBtn, symbol: "minus", tint: .systemYellow, action: #selector(tapMin))
+        configureGlassCircleButton(closeBtn, symbol: "xmark", tint: .systemRed, action: #selector(tapClose))
 
         let stack = UIStackView(arrangedSubviews: [titleLabel, statusBadge, pinBtn, muteBtn, freezeBtn, minBtn, closeBtn])
         stack.axis = .horizontal
-        stack.spacing = 4
+        stack.spacing = 5
         stack.alignment = .center
         stack.translatesAutoresizingMaskIntoConstraints = false
-        titleBar.contentView.addSubview(stack)
+        titleBar.addSubview(stack)
 
         contentHost.translatesAutoresizingMaskIntoConstraints = false
         contentHost.clipsToBounds = true
-        addSubview(contentHost)
+        contentHost.backgroundColor = .clear
+        root.addSubview(contentHost)
 
         freezeOverlay.translatesAutoresizingMaskIntoConstraints = false
         freezeOverlay.isHidden = true
-        let frozenLabel = UILabel()
-        frozenLabel.text = "FROZEN (RAM SAVED)"
-        frozenLabel.font = .monospacedSystemFont(ofSize: 12, weight: .bold)
-        frozenLabel.textColor = .systemCyan
-        frozenLabel.translatesAutoresizingMaskIntoConstraints = false
-        freezeOverlay.contentView.addSubview(frozenLabel)
-        addSubview(freezeOverlay)
+        let frozenPill = UILabel()
+        frozenPill.text = "  FROZEN • RAM SAVED  "
+        frozenPill.font = .monospacedSystemFont(ofSize: 11, weight: .bold)
+        frozenPill.textColor = .white
+        frozenPill.backgroundColor = UIColor.systemCyan.withAlphaComponent(0.28)
+        frozenPill.layer.cornerRadius = 14
+        frozenPill.layer.cornerCurve = .continuous
+        frozenPill.clipsToBounds = true
+        frozenPill.translatesAutoresizingMaskIntoConstraints = false
+        frozenPill.heightAnchor.constraint(equalToConstant: 28).isActive = true
+        freezeOverlay.contentView.addSubview(frozenPill)
+        root.addSubview(freezeOverlay)
 
         resizeHandle.translatesAutoresizingMaskIntoConstraints = false
-        resizeHandle.backgroundColor = UIColor.systemCyan.withAlphaComponent(0.35)
-        resizeHandle.layer.cornerRadius = 6
-        addSubview(resizeHandle)
+        resizeHandle.backgroundColor = UIColor.white.withAlphaComponent(0.16)
+        resizeHandle.layer.cornerRadius = 13
+        resizeHandle.layer.borderWidth = 0.7
+        resizeHandle.layer.borderColor = UIColor.white.withAlphaComponent(0.32).cgColor
+        let gripIcon = UIImageView(image: UIImage(systemName: "arrow.up.left.and.arrow.down.right", withConfiguration: UIImage.SymbolConfiguration(pointSize: 10, weight: .bold)))
+        gripIcon.tintColor = .white.withAlphaComponent(0.85)
+        gripIcon.translatesAutoresizingMaskIntoConstraints = false
+        resizeHandle.addSubview(gripIcon)
+        root.addSubview(resizeHandle)
 
         NSLayoutConstraint.activate([
-            titleBar.topAnchor.constraint(equalTo: topAnchor),
-            titleBar.leadingAnchor.constraint(equalTo: leadingAnchor),
-            titleBar.trailingAnchor.constraint(equalTo: trailingAnchor),
-            titleBar.heightAnchor.constraint(equalToConstant: 34),
+            glassShell.topAnchor.constraint(equalTo: topAnchor),
+            glassShell.leadingAnchor.constraint(equalTo: leadingAnchor),
+            glassShell.trailingAnchor.constraint(equalTo: trailingAnchor),
+            glassShell.bottomAnchor.constraint(equalTo: bottomAnchor),
 
-            stack.leadingAnchor.constraint(equalTo: titleBar.contentView.leadingAnchor, constant: 8),
-            stack.trailingAnchor.constraint(equalTo: titleBar.contentView.trailingAnchor, constant: -6),
-            stack.centerYAnchor.constraint(equalTo: titleBar.contentView.centerYAnchor),
+            topSheenLine.topAnchor.constraint(equalTo: root.topAnchor),
+            topSheenLine.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
+            topSheenLine.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
+            topSheenLine.heightAnchor.constraint(equalToConstant: 1),
 
-            contentHost.topAnchor.constraint(equalTo: titleBar.bottomAnchor),
-            contentHost.leadingAnchor.constraint(equalTo: leadingAnchor),
-            contentHost.trailingAnchor.constraint(equalTo: trailingAnchor),
-            contentHost.bottomAnchor.constraint(equalTo: bottomAnchor),
+            titleBar.topAnchor.constraint(equalTo: root.topAnchor),
+            titleBar.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            titleBar.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            titleBar.heightAnchor.constraint(equalToConstant: 42),
+
+            titleDivider.topAnchor.constraint(equalTo: titleBar.bottomAnchor),
+            titleDivider.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            titleDivider.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            titleDivider.heightAnchor.constraint(equalToConstant: 0.5),
+
+            stack.leadingAnchor.constraint(equalTo: titleBar.leadingAnchor, constant: 12),
+            stack.trailingAnchor.constraint(equalTo: titleBar.trailingAnchor, constant: -10),
+            stack.centerYAnchor.constraint(equalTo: titleBar.centerYAnchor),
+
+            contentHost.topAnchor.constraint(equalTo: titleDivider.bottomAnchor),
+            contentHost.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            contentHost.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            contentHost.bottomAnchor.constraint(equalTo: root.bottomAnchor),
 
             freezeOverlay.topAnchor.constraint(equalTo: contentHost.topAnchor),
             freezeOverlay.leadingAnchor.constraint(equalTo: contentHost.leadingAnchor),
             freezeOverlay.trailingAnchor.constraint(equalTo: contentHost.trailingAnchor),
             freezeOverlay.bottomAnchor.constraint(equalTo: contentHost.bottomAnchor),
-            frozenLabel.centerXAnchor.constraint(equalTo: freezeOverlay.contentView.centerXAnchor),
-            frozenLabel.centerYAnchor.constraint(equalTo: freezeOverlay.contentView.centerYAnchor),
+            frozenPill.centerXAnchor.constraint(equalTo: freezeOverlay.contentView.centerXAnchor),
+            frozenPill.centerYAnchor.constraint(equalTo: freezeOverlay.contentView.centerYAnchor),
 
-            resizeHandle.widthAnchor.constraint(equalToConstant: 24),
-            resizeHandle.heightAnchor.constraint(equalToConstant: 24),
-            resizeHandle.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -2),
-            resizeHandle.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -2)
+            resizeHandle.widthAnchor.constraint(equalToConstant: 26),
+            resizeHandle.heightAnchor.constraint(equalToConstant: 26),
+            resizeHandle.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -6),
+            resizeHandle.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -6),
+            gripIcon.centerXAnchor.constraint(equalTo: resizeHandle.centerXAnchor),
+            gripIcon.centerYAnchor.constraint(equalTo: resizeHandle.centerYAnchor)
         ])
 
         let pan = UIPanGestureRecognizer(target: self, action: #selector(handleTitlePan(_:)))
@@ -1776,6 +1986,7 @@ final class FloatingWindowContainerView: UIView {
 
     func attachContentView(_ childView: UIView) {
         contentHost.subviews.forEach { $0.removeFromSuperview() }
+        childView.backgroundColor = .clear
         childView.translatesAutoresizingMaskIntoConstraints = false
         contentHost.addSubview(childView)
         NSLayoutConstraint.activate([
@@ -1791,22 +2002,33 @@ final class FloatingWindowContainerView: UIView {
         if state.isFrozen {
             statusBadge.text = " FRZ "
             statusBadge.textColor = .systemRed
-            layer.borderColor = UIColor.systemRed.withAlphaComponent(0.7).cgColor
+            statusBadge.backgroundColor = UIColor.systemRed.withAlphaComponent(0.20)
+            glassShell.layer.borderColor = UIColor.systemRed.withAlphaComponent(0.65).cgColor
         } else if state.effectiveFPS <= 5 {
             statusBadge.text = " \(state.effectiveFPS)FPS "
             statusBadge.textColor = .systemOrange
-            layer.borderColor = UIColor.systemOrange.withAlphaComponent(0.7).cgColor
+            statusBadge.backgroundColor = UIColor.systemOrange.withAlphaComponent(0.20)
+            glassShell.layer.borderColor = UIColor.systemOrange.withAlphaComponent(0.65).cgColor
         } else {
             statusBadge.text = " \(state.effectiveFPS)FPS "
             statusBadge.textColor = .systemCyan
-            layer.borderColor = isActive ? UIColor.systemCyan.cgColor : UIColor.white.withAlphaComponent(0.2).cgColor
+            statusBadge.backgroundColor = UIColor.systemCyan.withAlphaComponent(0.20)
+            glassShell.layer.borderColor = isActive
+                ? UIColor.systemCyan.withAlphaComponent(0.75).cgColor
+                : UIColor.white.withAlphaComponent(0.26).cgColor
         }
 
         pinBtn.setImage(UIImage(systemName: state.isPinned ? "pin.fill" : "pin"), for: .normal)
-        pinBtn.tintColor = state.isPinned ? .systemCyan : .systemGray
+        pinBtn.tintColor = state.isPinned ? .systemCyan : .white.withAlphaComponent(0.75)
+        pinBtn.backgroundColor = state.isPinned ? UIColor.systemCyan.withAlphaComponent(0.24) : UIColor.white.withAlphaComponent(0.10)
+
         muteBtn.setImage(UIImage(systemName: state.isMuted ? "speaker.slash.fill" : "speaker.wave.2"), for: .normal)
-        muteBtn.tintColor = state.isMuted ? .systemOrange : .systemGray
-        freezeBtn.tintColor = state.isFrozen ? .systemCyan : .systemGray
+        muteBtn.tintColor = state.isMuted ? .systemOrange : .white.withAlphaComponent(0.75)
+        muteBtn.backgroundColor = state.isMuted ? UIColor.systemOrange.withAlphaComponent(0.24) : UIColor.white.withAlphaComponent(0.10)
+
+        freezeBtn.tintColor = state.isFrozen ? .systemCyan : .white.withAlphaComponent(0.75)
+        freezeBtn.backgroundColor = state.isFrozen ? UIColor.systemCyan.withAlphaComponent(0.24) : UIColor.white.withAlphaComponent(0.10)
+
         freezeOverlay.isHidden = !state.isFrozen
     }
 
@@ -1816,11 +2038,13 @@ final class FloatingWindowContainerView: UIView {
         return hit
     }
 
-    private func configureIconButton(_ btn: UIButton, symbol: String, tint: UIColor, action: Selector) {
-        btn.setImage(UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold)), for: .normal)
+    private func configureGlassCircleButton(_ btn: UIButton, symbol: String, tint: UIColor, action: Selector) {
+        btn.setImage(UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 10.5, weight: .semibold)), for: .normal)
         btn.tintColor = tint
-        btn.widthAnchor.constraint(equalToConstant: 24).isActive = true
-        btn.heightAnchor.constraint(equalToConstant: 24).isActive = true
+        btn.backgroundColor = UIColor.white.withAlphaComponent(0.10)
+        btn.layer.cornerRadius = 13
+        btn.widthAnchor.constraint(equalToConstant: 26).isActive = true
+        btn.heightAnchor.constraint(equalToConstant: 26).isActive = true
         btn.addTarget(self, action: action, for: .touchUpInside)
     }
 
@@ -1834,10 +2058,9 @@ final class FloatingWindowContainerView: UIView {
             let t = g.translation(in: parent)
             var next = CGRect(x: dragOrigin.x + t.x, y: dragOrigin.y + t.y, width: frame.width, height: frame.height)
             let snap: CGFloat = 12
-            if abs(next.minX - 4) < snap { next.origin.x = 4 }
-            if abs(next.minY - 4) < snap { next.origin.y = 4 }
-            if abs(next.maxX - (parent.bounds.width - 4)) < snap { next.origin.x = parent.bounds.width - 4 - next.width }
-            if abs(next.maxY - (parent.bounds.height - 4)) < snap { next.origin.y = parent.bounds.height - 4 - next.height }
+            if abs(next.minX - 6) < snap { next.origin.x = 6 }
+            if abs(next.minY - 108) < snap { next.origin.y = 108 }
+            if abs(next.maxX - (parent.bounds.width - 6)) < snap { next.origin.x = parent.bounds.width - 6 - next.width }
             frame = clampClosure?(next) ?? next
         case .ended, .cancelled:
             onFrameChanged?(frame)
@@ -1888,7 +2111,8 @@ final class StageCanvasViewController: UIViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = UIColor(red: 0.02, green: 0.03, blue: 0.05, alpha: 1)
+        view.backgroundColor = .clear
+        view.isOpaque = false
     }
 
     override func viewDidLayoutSubviews() {
@@ -1971,9 +2195,13 @@ final class StageCanvasViewController: UIViewController {
                 let root = IPAInspectorWindowView(app: app, workspaceFiles: files) { [weak workspaceManager] in
                     workspaceManager?.resetAppData(for: app)
                 }
-                return UIHostingController(rootView: root)
+                let hosting = UIHostingController(rootView: root)
+                hosting.view.backgroundColor = .clear
+                return hosting
             }
-            return UIHostingController(rootView: Text("Workspace không tồn tại").foregroundStyle(.secondary))
+            let fallback = UIHostingController(rootView: Text("Workspace không tồn tại").foregroundStyle(.secondary))
+            fallback.view.backgroundColor = .clear
+            return fallback
         }
     }
 }
@@ -2304,7 +2532,7 @@ final class MetalPiPEngine: NSObject, ObservableObject {
             slotScratchBuffers[slotIndex].withUnsafeMutableBytes { raw in
                 guard let base = raw.baseAddress,
                       let ctx = CGContext(data: base, width: w, height: h, bitsPerComponent: 8, bytesPerRow: bpr, space: colorSpace, bitmapInfo: bitmapInfo) else { return }
-                ctx.setFillColor(UIColor(red: 0.04, green: 0.05, blue: 0.07, alpha: 1).cgColor)
+                ctx.setFillColor(UIColor(red: 0.04, green: 0.05, blue: 0.08, alpha: 1).cgColor)
                 ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
                 ctx.translateBy(x: 0, y: CGFloat(h))
                 ctx.scaleBy(x: CGFloat(w) / targetView.bounds.width, y: -CGFloat(h) / targetView.bounds.height)
@@ -2390,7 +2618,7 @@ extension MetalPiPEngine: AVPictureInPictureControllerDelegate, AVPictureInPictu
 }
 
 // =============================================================================
-// MARK: - MODULE 4: AFK GOVERNOR 3 LỚP, JETSAM ANTI-OOM & DARK OLED UI
+// MARK: - MODULE 4: AFK GOVERNOR 3 LỚP, JETSAM ANTI-OOM & iOS 26 LIQUID GLASS UI
 // =============================================================================
 
 final class WeakDisplayLinkProxy: NSObject {
@@ -2443,6 +2671,7 @@ final class AFKGovernor: ObservableObject {
 
     func toggleAFK() {
         isAFKActive.toggle()
+        HapticFeedback.light()
         if isAFKActive {
             afkElapsedSeconds = 0
             if profile.keepAliveAudioEnabled { startSilentAudio() }
@@ -2639,7 +2868,7 @@ final class AFKGovernor: ObservableObject {
     }
 }
 
-// MARK: SwiftUI Dark OLED UI
+// MARK: SwiftUI iOS 26 Liquid Glass Main Stage
 
 enum ActiveDockSheet: Identifiable {
     case vault, pairing, pip, afk, console
@@ -2660,22 +2889,30 @@ struct MainStageView: View {
 
     var body: some View {
         ZStack {
-            Color.black.ignoresSafeArea()
+            LiquidGlassAmbientCanvas()
 
-            VStack(spacing: 0) {
-                topTelemetryHUD
-                layoutAndMinimizedBar
-                ZStack {
-                    StageCanvasRepresentable(controller: canvasController, revision: stageManager.revision)
+            StageCanvasRepresentable(controller: canvasController, revision: stageManager.revision)
+                .ignoresSafeArea(edges: .bottom)
+                .overlay {
                     if stageManager.visibleSessions.isEmpty {
-                        emptyStagePlaceholder
+                        emptyStageGlassCard
                     }
-                    PiPHostViewRepresentable(hostView: pipEngine.hostView)
-                        .frame(width: 2, height: 2)
-                        .allowsHitTesting(false)
                 }
-                bottomCommandDock
-            }
+                .overlay(alignment: .top) {
+                    VStack(spacing: 8) {
+                        floatingTelemetryHUD
+                        floatingLayoutAndMinimizedStrip
+                    }
+                    .padding(.top, 6)
+                }
+                .overlay(alignment: .bottom) {
+                    floatingGlassDock
+                        .padding(.bottom, 8)
+                }
+
+            PiPHostViewRepresentable(hostView: pipEngine.hostView)
+                .frame(width: 2, height: 2)
+                .allowsHitTesting(false)
 
             if afkGovernor.profile.blackoutOLEDEnabled {
                 BlackoutOLEDOverlay(
@@ -2685,22 +2922,28 @@ struct MainStageView: View {
                 ) {
                     afkGovernor.profile.blackoutOLEDEnabled = false
                 }
+                .transition(.opacity)
             }
         }
         .preferredColorScheme(.dark)
         .sheet(item: $activeSheet) { sheet in
-            switch sheet {
-            case .vault:
-                IPAVaultSheet(workspace: workspace, stageManager: stageManager) { err in alertMessage = err }
-            case .pairing:
-                PairingAndTunnelSheet(telemetry: telemetry) { err in alertMessage = err }
-            case .pip:
-                PiPControlSheet(pipEngine: pipEngine, afkGovernor: afkGovernor, canvasController: canvasController)
-            case .afk:
-                AFKControlSheet(afkGovernor: afkGovernor, telemetry: telemetry)
-            case .console:
-                ConsoleLogSheet(logStore: logStore)
+            Group {
+                switch sheet {
+                case .vault:
+                    IPAVaultSheet(workspace: workspace, stageManager: stageManager) { err in alertMessage = err }
+                case .pairing:
+                    PairingAndTunnelSheet(telemetry: telemetry) { err in alertMessage = err }
+                case .pip:
+                    PiPControlSheet(pipEngine: pipEngine, afkGovernor: afkGovernor, canvasController: canvasController)
+                case .afk:
+                    AFKControlSheet(afkGovernor: afkGovernor, telemetry: telemetry)
+                case .console:
+                    ConsoleLogSheet(logStore: logStore)
+                }
             }
+            .presentationCornerRadius(32)
+            .presentationBackground(.ultraThinMaterial)
+            .presentationDragIndicator(.visible)
         }
         .alert("AetherStage", isPresented: Binding(get: { alertMessage != nil }, set: { if !$0 { alertMessage = nil } })) {
             Button("Đóng", role: .cancel) {}
@@ -2709,114 +2952,184 @@ struct MainStageView: View {
         }
     }
 
-    private var topTelemetryHUD: some View {
+    private var floatingTelemetryHUD: some View {
         HStack(spacing: 8) {
             HStack(spacing: 5) {
-                Circle().fill(telemetry.snapshot.pressureTier.color).frame(width: 8, height: 8)
+                Circle()
+                    .fill(telemetry.snapshot.pressureTier.color)
+                    .frame(width: 8, height: 8)
+                    .shadow(color: telemetry.snapshot.pressureTier.color.opacity(0.8), radius: 4)
                 Text(String(format: "%.0f/%.0fMB", telemetry.snapshot.memory.footprintMB, telemetry.snapshot.memory.availableMB))
-                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                    .font(.system(size: 11, weight: .semibold, design: .rounded))
+                    .monospacedDigit()
             }
-            Divider().frame(height: 14)
+
+            Capsule().fill(Color.white.opacity(0.18)).frame(width: 1, height: 14)
+
             Label(telemetry.snapshot.thermal.rawValue, systemImage: "thermometer.medium")
-                .font(.system(size: 10, weight: .medium, design: .monospaced))
+                .font(.system(size: 10, weight: .semibold, design: .rounded))
                 .foregroundStyle(telemetry.snapshot.thermal.color)
-            Divider().frame(height: 14)
-            Text("TUN:\(telemetry.snapshot.tunnelState.badgeText)")
-                .font(.system(size: 10, weight: .bold, design: .monospaced))
-                .foregroundStyle(telemetry.snapshot.tunnelState.color)
-            Spacer()
+
+            Capsule().fill(Color.white.opacity(0.18)).frame(width: 1, height: 14)
+
+            HStack(spacing: 3) {
+                Circle().fill(telemetry.snapshot.tunnelState.color).frame(width: 6, height: 6)
+                Text(telemetry.snapshot.tunnelState.badgeText)
+                    .font(.system(size: 10, weight: .bold, design: .rounded))
+                    .foregroundStyle(telemetry.snapshot.tunnelState.color)
+            }
+
+            Spacer(minLength: 4)
+
             if afkGovernor.isAFKActive {
                 Text(formatDuration(afkGovernor.afkElapsedSeconds))
-                    .font(.system(size: 10, weight: .bold, design: .monospaced))
-                    .padding(.horizontal, 6).padding(.vertical, 2)
-                    .background(Color.cyan.opacity(0.2)).clipShape(Capsule())
+                    .font(.system(size: 10, weight: .bold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(.cyan)
+                    .padding(.horizontal, 7).padding(.vertical, 3)
+                    .background(Color.cyan.opacity(0.20), in: Capsule())
             }
+
             Text("\(stageManager.sessions.count)/4")
-                .font(.system(size: 11, weight: .bold, design: .monospaced))
-                .foregroundStyle(.cyan)
+                .font(.system(size: 11, weight: .bold, design: .rounded))
+                .monospacedDigit()
+                .foregroundStyle(.white)
+                .padding(.horizontal, 8).padding(.vertical, 3)
+                .background(Color.white.opacity(0.14), in: Capsule())
         }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
+        .liquidGlass(in: Capsule(), tint: telemetry.snapshot.pressureTier.color, elevation: 14)
         .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .background(Color(white: 0.08))
     }
 
-    private var layoutAndMinimizedBar: some View {
+    private var floatingLayoutAndMinimizedStrip: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 6) {
                 ForEach(StageLayoutPreset.allCases) { preset in
-                    Button(preset.rawValue) { stageManager.applyLayout(preset) }
-                        .font(.system(size: 11, weight: .semibold))
-                        .padding(.horizontal, 8).padding(.vertical, 4)
-                        .background(Color(white: 0.14))
-                        .clipShape(Capsule())
+                    Button {
+                        stageManager.applyLayout(preset)
+                    } label: {
+                        Text(preset.rawValue)
+                            .font(.system(size: 11, weight: .semibold, design: .rounded))
+                            .foregroundStyle(.white.opacity(0.9))
+                            .padding(.horizontal, 11).padding(.vertical, 6)
+                            .liquidGlass(in: Capsule(), tint: .white, material: .ultraThinMaterial, elevation: 6)
+                    }
+                    .buttonStyle(GlassPressButtonStyle())
                 }
+
                 if !stageManager.minimizedSessions.isEmpty {
-                    Divider().frame(height: 16)
                     ForEach(stageManager.minimizedSessions) { s in
                         Button {
                             stageManager.restoreAndFocus(id: s.id)
                         } label: {
-                            Label(s.title, systemImage: "arrow.up.left.and.arrow.down.right")
-                                .font(.system(size: 11, weight: .medium))
-                                .padding(.horizontal, 8).padding(.vertical, 4)
-                                .background(Color.cyan.opacity(0.2))
-                                .clipShape(Capsule())
+                            Label(s.title, systemImage: "macwindow")
+                                .font(.system(size: 11, weight: .semibold, design: .rounded))
+                                .foregroundStyle(.cyan)
+                                .padding(.horizontal, 11).padding(.vertical, 6)
+                                .liquidGlass(in: Capsule(), tint: .cyan, material: .thinMaterial, elevation: 8)
                         }
+                        .buttonStyle(GlassPressButtonStyle())
                     }
                 }
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 2)
         }
-        .background(Color(white: 0.05))
     }
 
-    private var emptyStagePlaceholder: some View {
-        VStack(spacing: 12) {
-            Image(systemName: "macwindow.on.rectangle")
-                .font(.system(size: 42))
-                .foregroundStyle(.cyan.opacity(0.75))
-            Text("AetherStage Multi-Window Canvas")
-                .font(.headline)
-            Text("Mở tới 4 cửa sổ song song (Web Stage độc lập hoặc IPA Mach-O Inspector) rồi bật PiP Multi-Cam + AFK Governor.")
-                .font(.caption)
+    private var emptyStageGlassCard: some View {
+        VStack(spacing: 14) {
+            ZStack {
+                Circle()
+                    .fill(Color.cyan.opacity(0.16))
+                    .frame(width: 68, height: 68)
+                    .overlay(Circle().strokeBorder(Color.cyan.opacity(0.45), lineWidth: 1))
+                Image(systemName: "macwindow.on.rectangle")
+                    .font(.system(size: 28, weight: .semibold))
+                    .foregroundStyle(.cyan)
+            }
+            Text("AetherStage")
+                .font(.system(size: 22, weight: .bold, design: .rounded))
+            Text("Chạy tối đa 4 cửa sổ kính nổi song song, ghép lưới Metal PiP và treo AFK siêu lâu.")
+                .font(.system(size: 13, weight: .regular, design: .rounded))
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
-                .padding(.horizontal, 36)
-            HStack(spacing: 12) {
-                Button("Mở Kho IPA / Web") { activeSheet = .vault }
-                    .buttonStyle(.borderedProminent)
-                Button("Nhập Pairing") { activeSheet = .pairing }
-                    .buttonStyle(.bordered)
+                .padding(.horizontal, 8)
+
+            HStack(spacing: 10) {
+                Button {
+                    HapticFeedback.light()
+                    activeSheet = .vault
+                } label: {
+                    Label("Kho IPA / Web", systemImage: "plus.app.fill")
+                        .font(.system(size: 13, weight: .semibold, design: .rounded))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 16).padding(.vertical, 10)
+                        .background(Color.cyan.opacity(0.32), in: Capsule())
+                        .overlay(Capsule().strokeBorder(Color.cyan.opacity(0.65), lineWidth: 1))
+                }
+                .buttonStyle(GlassPressButtonStyle())
+
+                Button {
+                    HapticFeedback.light()
+                    activeSheet = .pairing
+                } label: {
+                    Label("Pairing", systemImage: "key.fill")
+                        .font(.system(size: 13, weight: .semibold, design: .rounded))
+                        .foregroundStyle(.white.opacity(0.92))
+                        .padding(.horizontal, 16).padding(.vertical, 10)
+                        .background(Color.white.opacity(0.12), in: Capsule())
+                        .overlay(Capsule().strokeBorder(Color.white.opacity(0.28), lineWidth: 0.9))
+                }
+                .buttonStyle(GlassPressButtonStyle())
             }
+            .padding(.top, 4)
         }
+        .padding(.vertical, 26)
+        .padding(.horizontal, 24)
+        .frame(maxWidth: 320)
+        .liquidGlass(in: RoundedRectangle(cornerRadius: 30, style: .continuous), tint: .cyan, elevation: 22)
     }
 
-    private var bottomCommandDock: some View {
-        HStack(spacing: 0) {
-            dockButton(title: "Vault", icon: "shippingbox.fill", active: !stageManager.sessions.isEmpty) { activeSheet = .vault }
-            dockButton(title: "Pairing", icon: "key.fill", active: telemetry.activeProfile != nil) { activeSheet = .pairing }
-            dockButton(title: "PiP", icon: "pip.enter", active: pipEngine.isPiPActive) { activeSheet = .pip }
-            dockButton(title: "AFK", icon: "moon.stars.fill", active: afkGovernor.isAFKActive) { activeSheet = .afk }
-            dockButton(title: "Logs", icon: "terminal.fill", active: false) { activeSheet = .console }
+    private var floatingGlassDock: some View {
+        HStack(spacing: 4) {
+            dockItem(title: "Vault", icon: "shippingbox.fill", active: !stageManager.sessions.isEmpty) { activeSheet = .vault }
+            dockItem(title: "Pairing", icon: "key.fill", active: telemetry.activeProfile != nil) { activeSheet = .pairing }
+            dockItem(title: "PiP", icon: "pip.enter", active: pipEngine.isPiPActive) { activeSheet = .pip }
+            dockItem(title: "AFK", icon: "moon.stars.fill", active: afkGovernor.isAFKActive) { activeSheet = .afk }
+            dockItem(title: "Logs", icon: "terminal.fill", active: false) { activeSheet = .console }
         }
-        .padding(.top, 8)
-        .padding(.bottom, 6)
-        .background(Color(white: 0.08))
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .liquidGlass(in: Capsule(), tint: .cyan, material: .ultraThinMaterial, elevation: 20)
+        .padding(.horizontal, 16)
     }
 
-    private func dockButton(title: String, icon: String, active: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            VStack(spacing: 4) {
+    private func dockItem(title: String, icon: String, active: Bool, action: @escaping () -> Void) -> some View {
+        Button {
+            HapticFeedback.soft()
+            action()
+        } label: {
+            VStack(spacing: 3) {
                 Image(systemName: icon)
                     .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(active ? .cyan : .white.opacity(0.75))
                 Text(title)
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(active ? .cyan : .secondary)
+                    .font(.system(size: 10, weight: .semibold, design: .rounded))
             }
+            .foregroundStyle(active ? .cyan : .white.opacity(0.82))
             .frame(maxWidth: .infinity)
+            .padding(.vertical, 6)
+            .background {
+                if active {
+                    Capsule()
+                        .fill(Color.cyan.opacity(0.18))
+                        .overlay(Capsule().strokeBorder(Color.cyan.opacity(0.38), lineWidth: 0.8))
+                }
+            }
         }
+        .buttonStyle(GlassPressButtonStyle())
     }
 
     private func formatDuration(_ sec: Int) -> String {
@@ -2824,7 +3137,7 @@ struct MainStageView: View {
     }
 }
 
-// MARK: Dock Sheets
+// MARK: Liquid Glass Dock Sheets
 
 struct IPAVaultSheet: View {
     @ObservedObject var workspace: IPAWorkspaceManager
@@ -2856,8 +3169,10 @@ struct IPAVaultSheet: View {
                             dismiss()
                         } catch { onError(error.localizedDescription) }
                     }
+                    .fontWeight(.semibold)
                     .foregroundStyle(.cyan)
                 }
+                .listRowBackground(Color.white.opacity(0.07))
 
                 Section("Gói .IPA đã giải nén & phân tích Mach-O (\(workspace.apps.count))") {
                     if workspace.isImporting {
@@ -2869,9 +3184,16 @@ struct IPAVaultSheet: View {
                         ForEach(workspace.apps) { app in
                             HStack(spacing: 10) {
                                 if let img = workspace.iconImage(for: app) {
-                                    Image(uiImage: img).resizable().frame(width: 38, height: 38).clipShape(RoundedRectangle(cornerRadius: 8))
+                                    Image(uiImage: img)
+                                        .resizable()
+                                        .frame(width: 40, height: 40)
+                                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                                 } else {
-                                    Image(systemName: "app.dashed").font(.title2).frame(width: 38, height: 38).foregroundStyle(.cyan)
+                                    Image(systemName: "app.dashed")
+                                        .font(.title2)
+                                        .frame(width: 40, height: 40)
+                                        .foregroundStyle(.cyan)
+                                        .background(Color.cyan.opacity(0.14), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                                 }
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(app.displayName).font(.headline)
@@ -2886,6 +3208,8 @@ struct IPAVaultSheet: View {
                                     } catch { onError(error.localizedDescription) }
                                 }
                                 .buttonStyle(.borderedProminent)
+                                .tint(.cyan)
+                                .buttonBorderShape(.capsule)
                                 .controlSize(.small)
                             }
                             .swipeActions(edge: .trailing) {
@@ -2895,13 +3219,15 @@ struct IPAVaultSheet: View {
                         }
                     }
                 }
+                .listRowBackground(Color.white.opacity(0.07))
             }
-            .navigationTitle("IPA Vault & Launcher")
+            .scrollContentBackground(.hidden)
+            .navigationTitle("IPA Vault")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) { Button("Đóng") { dismiss() } }
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button { showImporter = true } label: { Label("Nhập IPA", systemImage: "plus") }
+                    Button { showImporter = true } label: { Image(systemName: "plus.circle.fill").font(.title3) }
                 }
             }
             .fileImporter(isPresented: $showImporter, allowedContentTypes: ipaContentTypes) { result in
@@ -2945,6 +3271,7 @@ struct PairingAndTunnelSheet: View {
                                     telemetry.saveTunnelConfig(preset)
                                 }
                                 .buttonStyle(.bordered)
+                                .buttonBorderShape(.capsule)
                                 .controlSize(.small)
                             }
                         }
@@ -2964,16 +3291,19 @@ struct PairingAndTunnelSheet: View {
                             telemetry.saveTunnelConfig(TunnelEndpointConfig(host: hostText, port: port, useTLS: useTLS, presetName: "Custom"))
                             Task { await telemetry.probeTunnelOnce() }
                         }
+                        .foregroundStyle(.cyan)
                         Spacer()
                         Text(telemetry.snapshot.tunnelState.badgeText)
-                            .font(.system(.caption, design: .monospaced))
+                            .font(.system(.caption, design: .rounded).bold())
                             .foregroundStyle(telemetry.snapshot.tunnelState.color)
                     }
                 }
+                .listRowBackground(Color.white.opacity(0.07))
 
                 Section("Hồ sơ Pairing trong Keychain (\(telemetry.pairingProfiles.count))") {
                     Button { showImporter = true } label: {
                         Label("Nhập tệp .mobiledevicepairing", systemImage: "doc.badge.plus")
+                            .foregroundStyle(.cyan)
                     }
                     ForEach(telemetry.pairingProfiles) { p in
                         VStack(alignment: .leading, spacing: 4) {
@@ -2981,7 +3311,11 @@ struct PairingAndTunnelSheet: View {
                                 Text(p.label).font(.headline)
                                 Spacer()
                                 if telemetry.activeProfileID == p.id {
-                                    Text("ACTIVE").font(.caption2.bold()).foregroundStyle(.cyan)
+                                    Text("ACTIVE")
+                                        .font(.caption2.bold())
+                                        .padding(.horizontal, 7).padding(.vertical, 2)
+                                        .background(Color.cyan.opacity(0.22), in: Capsule())
+                                        .foregroundStyle(.cyan)
                                 }
                             }
                             Text("UDID: \(p.udid)").font(.system(size: 10, design: .monospaced)).foregroundStyle(.secondary)
@@ -2995,7 +3329,9 @@ struct PairingAndTunnelSheet: View {
                         }
                     }
                 }
+                .listRowBackground(Color.white.opacity(0.07))
             }
+            .scrollContentBackground(.hidden)
             .navigationTitle("Pairing & Tunnel")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Xong") { dismiss() } } }
@@ -3024,10 +3360,19 @@ struct PiPControlSheet: View {
         NavigationStack {
             Form {
                 Section("Metal Multi-Cam Picture-in-Picture") {
-                    Button(pipEngine.isPiPActive ? "Dừng cửa sổ nổi PiP" : "Khởi chạy cửa sổ nổi PiP") {
+                    Button {
+                        HapticFeedback.light()
                         pipEngine.togglePiP(from: canvasController)
+                    } label: {
+                        Label(
+                            pipEngine.isPiPActive ? "Dừng cửa sổ nổi PiP" : "Khởi chạy cửa sổ nổi PiP",
+                            systemImage: pipEngine.isPiPActive ? "pip.exit" : "pip.enter"
+                        )
+                        .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.borderedProminent)
+                    .buttonBorderShape(.capsule)
+                    .tint(pipEngine.isPiPActive ? .red : .cyan)
 
                     Picker("Lưới ghép cửa sổ", selection: $afkGovernor.profile.pipLayoutMode) {
                         ForEach(PiPLayoutMode.allCases) { m in Text(m.label).tag(m) }
@@ -3043,7 +3388,9 @@ struct PiPControlSheet: View {
 
                     Stepper("FPS khi mở app: \(afkGovernor.profile.pipTargetFPS) FPS", value: $afkGovernor.profile.pipTargetFPS, in: 1...30)
                 }
+                .listRowBackground(Color.white.opacity(0.07))
             }
+            .scrollContentBackground(.hidden)
             .navigationTitle("PiP Multi-Cam")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Xong") { dismiss() } } }
@@ -3060,23 +3407,33 @@ struct AFKControlSheet: View {
         NavigationStack {
             Form {
                 Section("AFK Governor 3 Lớp") {
-                    Button(afkGovernor.isAFKActive ? "Tắt chế độ Treo AFK" : "Bật chế độ Treo AFK Siêu Lâu") {
+                    Button {
                         afkGovernor.toggleAFK()
+                    } label: {
+                        Label(
+                            afkGovernor.isAFKActive ? "Tắt chế độ Treo AFK" : "Bật chế độ Treo AFK Siêu Lâu",
+                            systemImage: afkGovernor.isAFKActive ? "stop.circle.fill" : "moon.stars.fill"
+                        )
+                        .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.borderedProminent)
+                    .buttonBorderShape(.capsule)
                     .tint(afkGovernor.isAFKActive ? .red : .cyan)
 
                     Toggle("Silent PCM Audio Keep-Alive", isOn: $afkGovernor.profile.keepAliveAudioEnabled)
                     Stepper("Khóa FPS chạy nền: \(afkGovernor.profile.backgroundTargetFPS) FPS", value: $afkGovernor.profile.backgroundTargetFPS, in: 1...5)
                     Toggle("Auto-Freeze cửa sổ khi RAM Đỏ", isOn: $afkGovernor.profile.autoFreezeOnRedRAM)
 
-                    Button("Kích hoạt Blackout OLED ngay") {
+                    Button {
                         if !afkGovernor.isAFKActive { afkGovernor.toggleAFK() }
                         afkGovernor.profile.blackoutOLEDEnabled = true
                         dismiss()
+                    } label: {
+                        Label("Kích hoạt Blackout OLED ngay", systemImage: "iphone.slash")
+                            .foregroundStyle(.orange)
                     }
-                    .foregroundStyle(.orange)
                 }
+                .listRowBackground(Color.white.opacity(0.07))
 
                 Section("Chỉ số Jetsam & Hệ thống") {
                     LabeledContent("RAM Khả dụng", value: String(format: "%.1f MB", telemetry.snapshot.memory.availableMB))
@@ -3085,7 +3442,9 @@ struct AFKControlSheet: View {
                     LabeledContent("Audio Engine", value: afkGovernor.isAudioRunning ? "Đang chạy" : "Dừng")
                     LabeledContent("Số lần cứu OOM", value: "\(afkGovernor.oomSavesCount)")
                 }
+                .listRowBackground(Color.white.opacity(0.07))
             }
+            .scrollContentBackground(.hidden)
             .navigationTitle("AFK & Anti-OOM")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Xong") { dismiss() } } }
@@ -3117,19 +3476,27 @@ struct ConsoleLogSheet: View {
                             filterChip(label: sub.rawValue, isSelected: selectedSub == sub) { selectedSub = sub }
                         }
                     }
-                    .padding(8)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
                 }
                 List(filtered) { e in
-                    VStack(alignment: .leading, spacing: 2) {
+                    VStack(alignment: .leading, spacing: 3) {
                         HStack {
-                            Text("[\(e.subsystem.rawValue)]").font(.system(size: 10, weight: .bold, design: .monospaced)).foregroundStyle(e.severity.color)
+                            Text("[\(e.subsystem.rawValue)]")
+                                .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                .foregroundStyle(e.severity.color)
                             Spacer()
-                            Text(e.timestamp, style: .time).font(.system(size: 9, design: .monospaced)).foregroundStyle(.secondary)
+                            Text(e.timestamp, style: .time)
+                                .font(.system(size: 9, design: .monospaced))
+                                .foregroundStyle(.secondary)
                         }
-                        Text(e.message).font(.system(size: 11, design: .monospaced))
+                        Text(e.message)
+                            .font(.system(size: 11, design: .monospaced))
                     }
+                    .listRowBackground(Color.white.opacity(0.05))
                 }
                 .listStyle(.plain)
+                .scrollContentBackground(.hidden)
             }
             .searchable(text: $searchText, prompt: "Lọc log...")
             .navigationTitle("Console (\(logStore.entries.count))")
@@ -3150,10 +3517,10 @@ struct ConsoleLogSheet: View {
 
     private func filterChip(label: String, isSelected: Bool, action: @escaping () -> Void) -> some View {
         Button(label, action: action)
-            .font(.system(size: 11, weight: .semibold, design: .monospaced))
-            .padding(.horizontal, 8).padding(.vertical, 4)
-            .background(isSelected ? Color.cyan.opacity(0.3) : Color(white: 0.14))
-            .clipShape(Capsule())
+            .font(.system(size: 11, weight: .semibold, design: .rounded))
+            .padding(.horizontal, 10).padding(.vertical, 5)
+            .background(isSelected ? Color.cyan.opacity(0.28) : Color.white.opacity(0.10), in: Capsule())
+            .overlay(Capsule().strokeBorder(isSelected ? Color.cyan.opacity(0.6) : Color.white.opacity(0.18), lineWidth: 0.8))
     }
 }
 
@@ -3171,22 +3538,24 @@ struct BlackoutOLEDOverlay: View {
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
-            VStack(spacing: 6) {
+            VStack(spacing: 8) {
                 Text(Date(), style: .time)
-                    .font(.system(size: 28, weight: .thin, design: .monospaced))
-                Text(String(format: "AFK %02d:%02d | RAM %.0fMB | %d WIN", afkSeconds / 60, afkSeconds % 60, ramMB, windowCount))
-                    .font(.system(size: 11, design: .monospaced))
+                    .font(.system(size: 34, weight: .ultraLight, design: .rounded))
+                    .monospacedDigit()
+                Text(String(format: "AFK %02d:%02d • RAM %.0fMB • %d WIN", afkSeconds / 60, afkSeconds % 60, ramMB, windowCount))
+                    .font(.system(size: 11, weight: .medium, design: .rounded))
+                    .monospacedDigit()
                 ZStack {
-                    Circle().stroke(Color.white.opacity(0.12), lineWidth: 3).frame(width: 44, height: 44)
-                    Circle().trim(from: 0, to: holdProgress).stroke(Color.cyan, lineWidth: 3)
-                        .rotationEffect(.degrees(-90)).frame(width: 44, height: 44)
-                    Text("2s").font(.system(size: 10, design: .monospaced))
+                    Circle().stroke(Color.white.opacity(0.14), lineWidth: 3).frame(width: 48, height: 48)
+                    Circle().trim(from: 0, to: holdProgress).stroke(Color.cyan, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                        .rotationEffect(.degrees(-90)).frame(width: 48, height: 48)
+                    Text("2s").font(.system(size: 11, weight: .semibold, design: .rounded))
                 }
                 .padding(.top, 8)
                 Text("Nhấn giữ 2 giây để mở khóa")
-                    .font(.system(size: 10))
+                    .font(.system(size: 11, design: .rounded))
             }
-            .foregroundStyle(Color.white.opacity(0.22))
+            .foregroundStyle(Color.white.opacity(0.24))
             .offset(offset)
         }
         .contentShape(Rectangle())
@@ -3200,6 +3569,7 @@ struct BlackoutOLEDOverlay: View {
                             if Task.isCancelled { return }
                             holdProgress = CGFloat(step) / 40.0
                         }
+                        HapticFeedback.light()
                         onUnlock()
                     }
                 }
@@ -3275,6 +3645,6 @@ final class AppContainer: ObservableObject {
         self.canvasController = canvas
         self.pipEngine = pip
         self.afkGovernor = afk
-        logs.log(.system, .info, "AetherStage đã khởi tạo hoàn tất.")
+        logs.log(.system, .info, "AetherStage Liquid Glass đã khởi tạo hoàn tất.")
     }
 }
