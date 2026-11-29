@@ -17,121 +17,16 @@ import UniformTypeIdentifiers
 import ZIPFoundation
 
 // =============================================================================
-// MARK: - iOS 26 LIQUID GLASS DESIGN SYSTEM
-// =============================================================================
-
-struct LiquidGlassModifier<S: InsettableShape>: ViewModifier {
-    let shape: S
-    let tint: Color
-    let material: Material
-    let elevation: CGFloat
-
-    func body(content: Content) -> some View {
-        content
-            .background(material, in: shape)
-            .overlay {
-                shape
-                    .fill(
-                        LinearGradient(
-                            colors: [
-                                Color.white.opacity(0.16),
-                                Color.white.opacity(0.03),
-                                Color.clear,
-                                tint.opacity(0.08)
-                            ],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
-                    )
-                    .allowsHitTesting(false)
-            }
-            .overlay {
-                shape
-                    .strokeBorder(
-                        LinearGradient(
-                            colors: [
-                                Color.white.opacity(0.45),
-                                Color.white.opacity(0.12),
-                                tint.opacity(0.32)
-                            ],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        ),
-                        lineWidth: 0.9
-                    )
-                    .allowsHitTesting(false)
-            }
-            .shadow(color: Color.black.opacity(0.42), radius: elevation, x: 0, y: elevation * 0.55)
-    }
-}
-
-extension View {
-    func liquidGlass<S: InsettableShape>(
-        in shape: S,
-        tint: Color = .white,
-        material: Material = .ultraThinMaterial,
-        elevation: CGFloat = 16
-    ) -> some View {
-        modifier(LiquidGlassModifier(shape: shape, tint: tint, material: material, elevation: elevation))
-    }
-}
-
-struct GlassPressButtonStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .scaleEffect(configuration.isPressed ? 0.94 : 1.0)
-            .opacity(configuration.isPressed ? 0.85 : 1.0)
-            .animation(.spring(response: 0.24, dampingFraction: 0.72), value: configuration.isPressed)
-    }
-}
-
-struct LiquidGlassAmbientCanvas: View {
-    var body: some View {
-        ZStack {
-            LinearGradient(
-                colors: [
-                    Color(red: 0.03, green: 0.05, blue: 0.10),
-                    Color(red: 0.02, green: 0.03, blue: 0.06),
-                    Color(red: 0.01, green: 0.02, blue: 0.04)
-                ],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-            RadialGradient(
-                colors: [Color.cyan.opacity(0.20), Color.clear],
-                center: .topLeading,
-                startRadius: 20,
-                endRadius: 340
-            )
-            RadialGradient(
-                colors: [Color.indigo.opacity(0.24), Color.clear],
-                center: .bottomTrailing,
-                startRadius: 30,
-                endRadius: 380
-            )
-            RadialGradient(
-                colors: [Color.blue.opacity(0.12), Color.clear],
-                center: .center,
-                startRadius: 10,
-                endRadius: 280
-            )
-        }
-        .ignoresSafeArea()
-    }
-}
-
-enum HapticFeedback {
-    @MainActor static func light() {
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-    }
-    @MainActor static func soft() {
-        UIImpactFeedbackGenerator(style: .soft).impactOccurred()
-    }
-}
-
-// =============================================================================
 // MARK: - MODULE 1: MODELS, KEYCHAIN VAULT, PAIRING PARSER & SYSTEM TELEMETRY
 // =============================================================================
+
+enum AppTab: Hashable {
+    case stage
+    case apps
+    case afk
+    case settings
+    case search
+}
 
 enum MemoryPressureTier: String, Codable, Sendable {
     case green = "GREEN"
@@ -226,7 +121,7 @@ enum TunnelProbeState: Equatable, Sendable {
         case .idle: return "IDLE"
         case .probing: return "PROBE"
         case .connected(let rtt, _): return String(format: "%.0fms", rtt)
-        case .failed: return "OFF"
+        case .failed: return "OFFLINE"
         }
     }
 
@@ -234,7 +129,7 @@ enum TunnelProbeState: Equatable, Sendable {
         switch self {
         case .idle: return .secondary
         case .probing: return .yellow
-        case .connected: return .cyan
+        case .connected: return .green
         case .failed: return .red
         }
     }
@@ -371,7 +266,7 @@ enum StageLogSeverity: String, CaseIterable, Codable, Sendable {
 
     var color: Color {
         switch self {
-        case .info: return .cyan
+        case .info: return .blue
         case .warn: return .orange
         case .error: return .red
         }
@@ -403,6 +298,41 @@ enum AetherError: LocalizedError {
         case .ipaExtractionFailed(let m): return "Giải nén IPA lỗi: \(m)"
         case .maxWindowsReached: return "Đã đạt tối đa 4 cửa sổ song song."
         }
+    }
+}
+
+// MARK: Icon Dominant Color Extractor (LiveContainer-Style Card Tinting)
+
+extension UIImage {
+    func dominantCardPalette() -> (card: Color, button: Color) {
+        guard let cgImg = self.cgImage else {
+            return (Color(white: 0.24), Color(white: 0.42))
+        }
+        var pixel = [UInt8](repeating: 0, count: 4)
+        let cs = CGColorSpaceCreateDeviceRGB()
+        guard let ctx = CGContext(
+            data: &pixel, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+            space: cs, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            return (Color(white: 0.24), Color(white: 0.42))
+        }
+        ctx.interpolationQuality = .low
+        ctx.draw(cgImg, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        let base = UIColor(
+            red: CGFloat(pixel[0]) / 255.0,
+            green: CGFloat(pixel[1]) / 255.0,
+            blue: CGFloat(pixel[2]) / 255.0,
+            alpha: 1.0
+        )
+        var h: CGFloat = 0, s: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        base.getHue(&h, saturation: &s, brightness: &b, alpha: &a)
+
+        if s < 0.12 {
+            return (Color(white: 0.34), Color(white: 0.56))
+        }
+        let cardColor = Color(hue: Double(h), saturation: Double(min(s, 0.78)), brightness: Double(max(0.26, min(b * 0.55, 0.46))))
+        let btnColor = Color(hue: Double(h), saturation: Double(min(s, 0.65)), brightness: Double(max(0.48, min(b * 0.85, 0.72))))
+        return (cardColor, btnColor)
     }
 }
 
@@ -450,7 +380,7 @@ enum KeychainVault {
     }
 }
 
-// MARK: Pairing File Parser (XML / Binary Plist + X.509 Verification)
+// MARK: Pairing File Parser
 
 enum PairingFileParser {
     static func parse(data: Data, defaultLabel: String) throws -> PairingProfile {
@@ -676,7 +606,7 @@ final class SystemTelemetryManager: ObservableObject {
         pairingProfiles.insert(profile, at: 0)
         activeProfileID = profile.id
         persistProfiles()
-        logStore.log(.pairing, .info, "Đã nhập Pairing \(profile.label) | UDID \(profile.udid.prefix(10))... | Key \(profile.privateKeyFormat)")
+        logStore.log(.pairing, .info, "Đã nhập Pairing \(profile.label) | UDID \(profile.udid.prefix(10))...")
     }
 
     func deletePairingProfile(_ profile: PairingProfile) {
@@ -684,7 +614,7 @@ final class SystemTelemetryManager: ObservableObject {
         pairingProfiles.removeAll { $0.id == profile.id }
         if activeProfileID == profile.id { activeProfileID = pairingProfiles.first?.id }
         persistProfiles()
-        logStore.log(.pairing, .warn, "Đã xóa Pairing \(profile.label) khỏi Keychain.")
+        logStore.log(.pairing, .warn, "Đã xóa Pairing \(profile.label).")
     }
 
     func saveTunnelConfig(_ config: TunnelEndpointConfig) {
@@ -739,7 +669,7 @@ final class SystemTelemetryManager: ObservableObject {
         case .connected(let rtt, _):
             logStore.log(.tunnel, .info, "Tunnel \(cfg.host):\(cfg.port) OK (\(String(format: "%.1f", rtt)) ms)")
         case .failed(let reason, _):
-            logStore.log(.tunnel, .warn, "Tunnel \(cfg.host):\(cfg.port) thất bại: \(reason)")
+            logStore.log(.tunnel, .warn, "Tunnel \(cfg.host):\(cfg.port) lỗi: \(reason)")
         default: break
         }
         return state
@@ -836,16 +766,14 @@ enum MachO64Inspector {
     static func inspect(binaryURL: URL) throws -> MachOInspectionReport {
         let fullData = try Data(contentsOf: binaryURL, options: [.mappedIfSafe])
         guard fullData.count >= 32 else { throw AetherError.invalidMachO("File quá nhỏ (\(fullData.count) bytes).") }
-
         let (sliceData, isFat, archName) = try extractARM64Slice(from: fullData)
         return try parseThinMachO64(data: sliceData, path: binaryURL.lastPathComponent, isFat: isFat, archName: archName)
     }
 
     private static func extractARM64Slice(from data: Data) throws -> (Data, Bool, String) {
         let magic: UInt32 = data.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: 0, as: UInt32.self) }
-        if magic == kMH_MAGIC_64 {
-            return (data, false, "arm64")
-        }
+        if magic == kMH_MAGIC_64 { return (data, false, "arm64") }
+
         if magic == kFAT_MAGIC || magic == kFAT_CIGAM {
             let nfat = data.withUnsafeBytes { UInt32(bigEndian: $0.loadUnaligned(fromByteOffset: 4, as: UInt32.self)) }
             let archSize = MemoryLayout<fat_arch>.size
@@ -858,15 +786,14 @@ enum MachO64Inspector {
                 let size = data.withUnsafeBytes { UInt32(bigEndian: $0.loadUnaligned(fromByteOffset: base + 12, as: UInt32.self)) }
                 if cputype == kCPU_TYPE_ARM64 {
                     let start = Int(offset), end = start + Int(size)
-                    guard start >= 0, end <= data.count, size >= 32 else {
-                        throw AetherError.invalidMachO("Slice ARM64 vượt biên file.")
-                    }
+                    guard start >= 0, end <= data.count, size >= 32 else { throw AetherError.invalidMachO("Slice ARM64 vượt biên.") }
                     let subName = (subtype & 0xFF) == 2 ? "arm64e" : "arm64"
                     return (data.subdata(in: start..<end), true, subName)
                 }
             }
-            throw AetherError.invalidMachO("Không tìm thấy slice ARM64 trong Fat binary.")
+            throw AetherError.invalidMachO("Không có slice ARM64.")
         }
+
         if magic == kFAT_MAGIC_64 || magic == kFAT_CIGAM_64 {
             let nfat = data.withUnsafeBytes { UInt32(bigEndian: $0.loadUnaligned(fromByteOffset: 4, as: UInt32.self)) }
             let archSize = MemoryLayout<fat_arch_64>.size
@@ -878,25 +805,23 @@ enum MachO64Inspector {
                 let size = data.withUnsafeBytes { UInt64(bigEndian: $0.loadUnaligned(fromByteOffset: base + 16, as: UInt64.self)) }
                 if cputype == kCPU_TYPE_ARM64 {
                     let start = Int(offset), end = start + Int(size)
-                    guard start >= 0, end <= data.count, size >= 32 else {
-                        throw AetherError.invalidMachO("Slice ARM64 (64-bit) vượt biên.")
-                    }
+                    guard start >= 0, end <= data.count, size >= 32 else { throw AetherError.invalidMachO("Slice ARM64 vượt biên.") }
                     return (data.subdata(in: start..<end), true, "arm64")
                 }
             }
-            throw AetherError.invalidMachO("Không tìm thấy slice ARM64 trong Fat64.")
+            throw AetherError.invalidMachO("Không có slice ARM64 trong Fat64.")
         }
         throw AetherError.invalidMachO(String(format: "Magic không phải Mach-O 64-bit (0x%08X).", magic))
     }
 
     private static func parseThinMachO64(data: Data, path: String, isFat: Bool, archName: String) throws -> MachOInspectionReport {
         let headerSize = MemoryLayout<mach_header_64>.size
-        guard data.count >= headerSize else { throw AetherError.invalidMachO("Header 64-bit bị thiếu.") }
+        guard data.count >= headerSize else { throw AetherError.invalidMachO("Header 64-bit thiếu.") }
         let header = data.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: 0, as: mach_header_64.self) }
         guard header.magic == kMH_MAGIC_64 else { throw AetherError.invalidMachO("Slice không phải MH_MAGIC_64.") }
 
         let cmdsEnd = headerSize + Int(header.sizeofcmds)
-        guard cmdsEnd <= data.count else { throw AetherError.invalidMachO("sizeofcmds vượt kích thước file.") }
+        guard cmdsEnd <= data.count else { throw AetherError.invalidMachO("sizeofcmds vượt biên.") }
 
         var segments: [MachOSegmentSummary] = []
         var dylibs: [String] = []
@@ -929,8 +854,7 @@ enum MachO64Inspector {
                     for _ in 0..<Int(seg.nsects) {
                         guard sCursor + sectSize <= cursor + cmdsize else { break }
                         let sect = data.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: sCursor, as: section_64.self) }
-                        let sectName = extractFixed16(sect.sectname)
-                        if sectName == "__objc_classname" {
+                        if extractFixed16(sect.sectname) == "__objc_classname" {
                             let start = Int(sect.offset), end = start + Int(sect.size)
                             if start >= 0, end <= data.count, start < end {
                                 let extracted = splitNullTerminatedStrings(data: data, range: start..<end, limit: 250)
@@ -945,12 +869,8 @@ enum MachO64Inspector {
                 }
             case kLC_UUID:
                 if cmdsize >= 24 {
-                    let bytes = (0..<16).map { data[cursor + 8 + $0] }
-                    let u = UUID(uuid: (
-                        bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
-                        bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]
-                    ))
-                    uuidString = u.uuidString
+                    let b = (0..<16).map { data[cursor + 8 + $0] }
+                    uuidString = UUID(uuid: (b[0],b[1],b[2],b[3],b[4],b[5],b[6],b[7],b[8],b[9],b[10],b[11],b[12],b[13],b[14],b[15])).uuidString
                 }
             case kLC_BUILD_VERSION:
                 if cmdsize >= MemoryLayout<build_version_command>.size {
@@ -963,10 +883,8 @@ enum MachO64Inspector {
                     let enc = data.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: cursor, as: encryption_info_command_64.self) }
                     if enc.cryptid != 0 { isEncrypted = true }
                 }
-            case kLC_CODE_SIGNATURE:
-                hasCodeSignature = true
-            case kLC_MAIN:
-                hasEntryPoint = true
+            case kLC_CODE_SIGNATURE: hasCodeSignature = true
+            case kLC_MAIN: hasEntryPoint = true
             case kLC_LOAD_DYLIB, kLC_LOAD_WEAK_DYLIB, kLC_REEXPORT_DYLIB:
                 if cmdsize >= 24 {
                     let strOff = Int(data.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: cursor + 8, as: UInt32.self) })
@@ -983,46 +901,29 @@ enum MachO64Inspector {
                         if !s.isEmpty { rpaths.append(s) }
                     }
                 }
-            default:
-                break
+            default: break
             }
             cursor += cmdsize
         }
 
-        let fileTypeName: String = {
-            switch header.filetype {
-            case 2: return "MH_EXECUTE"
-            case 6: return "MH_DYLIB"
-            case 8: return "MH_BUNDLE"
-            default: return "TYPE_\(header.filetype)"
-            }
-        }()
+        let fileTypeName: String = switch header.filetype {
+        case 2: "MH_EXECUTE"
+        case 6: "MH_DYLIB"
+        case 8: "MH_BUNDLE"
+        default: "TYPE_\(header.filetype)"
+        }
 
         return MachOInspectionReport(
-            binaryPath: path,
-            isFatUniversal: isFat,
-            extractedArch: archName,
-            fileTypeName: fileTypeName,
-            uuidString: uuidString,
-            minOS: minOS,
-            sdkVersion: sdkVersion,
-            isEncrypted: isEncrypted,
-            hasCodeSignature: hasCodeSignature,
-            hasEntryPoint: hasEntryPoint,
-            binarySizeBytes: data.count,
-            segments: segments,
-            linkedDylibs: dylibs,
-            rpaths: rpaths,
-            objcClassSample: objcClasses,
-            totalObjcClassCount: totalObjcClasses
+            binaryPath: path, isFatUniversal: isFat, extractedArch: archName,
+            fileTypeName: fileTypeName, uuidString: uuidString, minOS: minOS,
+            sdkVersion: sdkVersion, isEncrypted: isEncrypted, hasCodeSignature: hasCodeSignature,
+            hasEntryPoint: hasEntryPoint, binarySizeBytes: data.count, segments: segments,
+            linkedDylibs: dylibs, rpaths: rpaths, objcClassSample: objcClasses, totalObjcClassCount: totalObjcClasses
         )
     }
 
     private static func extractFixed16<T>(_ tuple: T) -> String {
-        withUnsafeBytes(of: tuple) { raw in
-            let valid = raw.prefix { $0 != 0 }
-            return String(decoding: valid, as: UTF8.self)
-        }
+        withUnsafeBytes(of: tuple) { raw in String(decoding: raw.prefix { $0 != 0 }, as: UTF8.self) }
     }
 
     private static func extractCString(data: Data, offset: Int, maxLen: Int) -> String {
@@ -1047,23 +948,16 @@ enum MachO64Inspector {
             if b == 0 {
                 if !current.isEmpty {
                     total += 1
-                    if sample.count < limit {
-                        sample.append(String(decoding: current, as: UTF8.self))
-                    }
+                    if sample.count < limit { sample.append(String(decoding: current, as: UTF8.self)) }
                     current.removeAll(keepingCapacity: true)
                 }
-            } else {
-                current.append(b)
-            }
+            } else { current.append(b) }
         }
         return (sample, total)
     }
 
     private static func formatPackedVersion(_ v: UInt32) -> String {
-        let major = (v >> 16) & 0xFFFF
-        let minor = (v >> 8) & 0xFF
-        let patch = v & 0xFF
-        return "\(major).\(minor).\(patch)"
+        "\((v >> 16) & 0xFFFF).\((v >> 8) & 0xFF).\(v & 0xFF)"
     }
 }
 
@@ -1078,6 +972,7 @@ final class IPAWorkspaceManager: ObservableObject {
     private let fm = FileManager.default
     private let rootURL: URL
     private let indexURL: URL
+    private var iconCache: [UUID: UIImage] = [:]
 
     init(logStore: StageLogStore) {
         self.logStore = logStore
@@ -1097,20 +992,22 @@ final class IPAWorkspaceManager: ObservableObject {
     }
 
     func iconImage(for app: InstalledIPAApp) -> UIImage? {
+        if let cached = iconCache[app.id] { return cached }
         guard let rel = app.iconRelPath else { return nil }
         let url = workspaceURL(for: app).appendingPathComponent(rel)
-        return UIImage(contentsOfFile: url.path)
+        if let img = UIImage(contentsOfFile: url.path) {
+            iconCache[app.id] = img
+            return img
+        }
+        return nil
     }
 
     func listWorkspaceEntries(for app: InstalledIPAApp) -> [String] {
         let base = workspaceURL(for: app)
-        guard let enumerator = fm.enumerator(at: base, includingPropertiesForKeys: [.fileSizeKey], options: [.skipsHiddenFiles]) else {
-            return []
-        }
+        guard let enumerator = fm.enumerator(at: base, includingPropertiesForKeys: [.fileSizeKey], options: [.skipsHiddenFiles]) else { return [] }
         var items: [String] = []
         for case let fileURL as URL in enumerator {
-            let rel = fileURL.path.replacingOccurrences(of: base.path + "/", with: "")
-            items.append(rel)
+            items.append(fileURL.path.replacingOccurrences(of: base.path + "/", with: ""))
             if items.count >= 200 { break }
         }
         return items.sorted()
@@ -1178,21 +1075,13 @@ final class IPAWorkspaceManager: ObservableObject {
         let relAppPath = appBundle.path.replacingOccurrences(of: wsDir.path + "/", with: "")
 
         let installed = InstalledIPAApp(
-            id: id,
-            bundleID: bundleID,
-            displayName: displayName,
-            version: version,
-            executableName: executable,
-            workspaceDirName: wsDirName,
-            appBundleRelPath: relAppPath,
-            iconRelPath: iconRel,
-            totalSizeBytes: sizeBytes,
-            installedAt: Date(),
-            machOReport: report
+            id: id, bundleID: bundleID, displayName: displayName, version: version,
+            executableName: executable, workspaceDirName: wsDirName, appBundleRelPath: relAppPath,
+            iconRelPath: iconRel, totalSizeBytes: sizeBytes, installedAt: Date(), machOReport: report
         )
         apps.insert(installed, at: 0)
         persistIndex()
-        logStore.log(.macho, .info, "Đã nhập IPA \(displayName) (\(bundleID)) | \(report.extractedArch) | \(report.linkedDylibs.count) dylibs | \(report.totalObjcClassCount) classes")
+        logStore.log(.macho, .info, "Nhập IPA \(displayName) (\(bundleID)) | \(report.extractedArch)")
         return installed
     }
 
@@ -1202,14 +1091,15 @@ final class IPAWorkspaceManager: ObservableObject {
         for sub in ["Documents", "Library/Caches", "Library/Preferences", "tmp"] {
             try? fm.createDirectory(at: dataDir.appendingPathComponent(sub, isDirectory: true), withIntermediateDirectories: true)
         }
-        logStore.log(.macho, .info, "Đã xóa dữ liệu /Data của \(app.displayName).")
+        logStore.log(.macho, .info, "Đã xóa /Data của \(app.displayName).")
     }
 
     func deleteApp(_ app: InstalledIPAApp) {
         try? fm.removeItem(at: workspaceURL(for: app))
+        iconCache.removeValue(forKey: app.id)
         apps.removeAll { $0.id == app.id }
         persistIndex()
-        logStore.log(.macho, .warn, "Đã gỡ gói workspace \(app.displayName).")
+        logStore.log(.macho, .warn, "Đã gỡ \(app.displayName).")
     }
 
     private func extractBestIcon(in appBundle: URL, plist: [String: Any], workspaceDir: URL) -> String? {
@@ -1236,9 +1126,7 @@ final class IPAWorkspaceManager: ObservableObject {
         guard let enumerator = fm.enumerator(at: url, includingPropertiesForKeys: [.fileSizeKey]) else { return 0 }
         var total: Int64 = 0
         for case let fileURL as URL in enumerator {
-            if let sz = try? fileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize {
-                total += Int64(sz)
-            }
+            if let sz = try? fileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize { total += Int64(sz) }
         }
         return total
     }
@@ -1250,14 +1138,12 @@ final class IPAWorkspaceManager: ObservableObject {
     }
 
     private func persistIndex() {
-        if let data = try? JSONEncoder().encode(apps) {
-            try? data.write(to: indexURL, options: .atomic)
-        }
+        if let data = try? JSONEncoder().encode(apps) { try? data.write(to: indexURL, options: .atomic) }
     }
 }
 
 // =============================================================================
-// MARK: - MODULE 3: FLOATING LIQUID GLASS WINDOWS & METAL MULTI-CAM PIP
+// MARK: - MODULE 3: MULTI-WINDOW STAGE & METAL MULTI-CAM PIP ENGINE
 // =============================================================================
 
 @MainActor
@@ -1266,15 +1152,12 @@ final class WindowStageManager: ObservableObject {
 
     @Published var sessions: [WindowSessionState] = []
     @Published var activeSessionID: UUID?
-    @Published var canvasSize: CGSize = CGSize(width: 390, height: 780)
+    @Published var canvasSize: CGSize = CGSize(width: 390, height: 680)
     @Published private(set) var revision: Int = 0
 
     private let logStore: StageLogStore
     private let geometryURL: URL
     private var savedGeometries: [String: SavedWindowGeometry] = [:]
-
-    private let layoutTopInset: CGFloat = 108
-    private let layoutBottomInset: CGFloat = 94
 
     init(logStore: StageLogStore) {
         self.logStore = logStore
@@ -1291,9 +1174,7 @@ final class WindowStageManager: ObservableObject {
         sessions.filter { $0.isMinimized }
     }
 
-    private func bumpRevision() {
-        revision &+= 1
-    }
+    private func bumpRevision() { revision &+= 1 }
 
     @discardableResult
     func openIPAInspector(app: InstalledIPAApp) throws -> WindowSessionState {
@@ -1317,11 +1198,10 @@ final class WindowStageManager: ObservableObject {
 
     private func appendSession(title: String, content: WindowContentKind, geomKey: String) -> WindowSessionState {
         let nextZ = (sessions.map(\.zIndex).max() ?? 0) + 1
-        let usableH = max(240, canvasSize.height - layoutTopInset - layoutBottomInset)
-        let defaultW = min(max(250, canvasSize.width * 0.84), max(250, canvasSize.width - 20))
-        let defaultH = min(max(290, usableH * 0.68), usableH)
+        let defaultW = min(max(240, canvasSize.width * 0.86), max(240, canvasSize.width - 16))
+        let defaultH = min(max(280, canvasSize.height * 0.62), max(280, canvasSize.height - 24))
         let offset = CGFloat(sessions.count) * 20.0
-        var frame = CGRect(x: 10 + offset, y: layoutTopInset + offset, width: defaultW, height: defaultH)
+        var frame = CGRect(x: 8 + offset, y: 12 + offset, width: defaultW, height: defaultH)
         var pinned = false
 
         if let saved = savedGeometries[geomKey] {
@@ -1329,18 +1209,10 @@ final class WindowStageManager: ObservableObject {
             pinned = saved.isPinned
         }
 
-        let session = WindowSessionState(
-            id: UUID(),
-            title: title,
-            content: content,
-            frame: clampFrame(frame),
-            zIndex: nextZ,
-            isPinned: pinned
-        )
+        let session = WindowSessionState(id: UUID(), title: title, content: content, frame: clampFrame(frame), zIndex: nextZ, isPinned: pinned)
         sessions.append(session)
         activeSessionID = session.id
         bumpRevision()
-        HapticFeedback.light()
         logStore.log(.stage, .info, "Mở cửa sổ '\(title)' (\(sessions.count)/\(Self.maxConcurrentWindows))")
         return session
     }
@@ -1362,13 +1234,11 @@ final class WindowStageManager: ObservableObject {
         sessions[idx].lastInteractionAt = Date()
         activeSessionID = id
         bumpRevision()
-        HapticFeedback.soft()
     }
 
     func updateFrame(id: UUID, frame: CGRect) {
         guard let idx = sessions.firstIndex(where: { $0.id == id }) else { return }
-        let clamped = clampFrame(frame)
-        sessions[idx].frame = clamped
+        sessions[idx].frame = clampFrame(frame)
         sessions[idx].lastInteractionAt = Date()
         saveGeometry(for: sessions[idx])
         bumpRevision()
@@ -1379,118 +1249,93 @@ final class WindowStageManager: ObservableObject {
         sessions[idx].isPinned.toggle()
         if sessions[idx].isPinned {
             sessions[idx].isFrozen = false
-            let maxZ = sessions.map(\.zIndex).max() ?? 0
-            sessions[idx].zIndex = maxZ + 100
+            sessions[idx].zIndex = (sessions.map(\.zIndex).max() ?? 0) + 100
             activeSessionID = id
         }
         saveGeometry(for: sessions[idx])
         bumpRevision()
-        HapticFeedback.light()
     }
 
     func toggleMute(id: UUID) {
         guard let idx = sessions.firstIndex(where: { $0.id == id }) else { return }
         sessions[idx].isMuted.toggle()
         bumpRevision()
-        HapticFeedback.soft()
     }
 
     func toggleFreeze(id: UUID) {
         guard let idx = sessions.firstIndex(where: { $0.id == id }) else { return }
         sessions[idx].isFrozen.toggle()
         bumpRevision()
-        HapticFeedback.light()
-        logStore.log(.stage, .info, "\(sessions[idx].isFrozen ? "Đóng băng" : "Tiếp tục") cửa sổ '\(sessions[idx].title)'")
     }
 
     func toggleMinimize(id: UUID) {
         guard let idx = sessions.firstIndex(where: { $0.id == id }) else { return }
         sessions[idx].isMinimized.toggle()
         bumpRevision()
-        HapticFeedback.soft()
     }
 
     func toggleMaximize(id: UUID) {
         guard let idx = sessions.firstIndex(where: { $0.id == id }) else { return }
-        let usableH = max(240, canvasSize.height - layoutTopInset - layoutBottomInset)
         if sessions[idx].isMaximized {
             if let old = sessions[idx].restoredFrame { sessions[idx].frame = clampFrame(old) }
             sessions[idx].isMaximized = false
         } else {
             sessions[idx].restoredFrame = sessions[idx].frame
-            sessions[idx].frame = CGRect(x: 8, y: layoutTopInset, width: max(180, canvasSize.width - 16), height: usableH)
+            sessions[idx].frame = CGRect(x: 6, y: 6, width: max(180, canvasSize.width - 12), height: max(220, canvasSize.height - 12))
             sessions[idx].isMaximized = true
         }
-        let maxZ = sessions.map(\.zIndex).max() ?? 0
-        sessions[idx].zIndex = maxZ + 1
+        sessions[idx].zIndex = (sessions.map(\.zIndex).max() ?? 0) + 1
         activeSessionID = id
         bumpRevision()
-        HapticFeedback.light()
     }
 
     func close(id: UUID) {
-        if let s = sessions.first(where: { $0.id == id }) {
-            logStore.log(.stage, .info, "Đóng cửa sổ '\(s.title)'")
-        }
         sessions.removeAll { $0.id == id }
-        if activeSessionID == id {
-            activeSessionID = visibleSessions.last?.id
-        }
+        if activeSessionID == id { activeSessionID = visibleSessions.last?.id }
         bumpRevision()
-        HapticFeedback.soft()
     }
 
     func applyLayout(_ preset: StageLayoutPreset) {
         let activeIDs = sessions.indices.filter { !sessions[$0].isMinimized }
         guard !activeIDs.isEmpty else { return }
         let w = max(200, canvasSize.width)
-        let usableH = max(240, canvasSize.height - layoutTopInset - layoutBottomInset)
+        let h = max(240, canvasSize.height)
         let pad: CGFloat = 8
 
         for (order, idx) in activeIDs.enumerated() {
             sessions[idx].isMaximized = false
             switch preset {
             case .cascade:
-                let cw = min(w - 28, max(220, w * 0.84))
-                let ch = min(usableH - 36, max(240, usableH * 0.68))
+                let cw = min(w - 24, max(220, w * 0.84))
+                let ch = min(h - 32, max(240, h * 0.60))
                 let step = CGFloat(order) * 22
-                sessions[idx].frame = clampFrame(CGRect(x: pad + step, y: layoutTopInset + step, width: cw, height: ch))
+                sessions[idx].frame = clampFrame(CGRect(x: pad + step, y: pad + step, width: cw, height: ch))
             case .split1x2:
                 let count = max(1, min(activeIDs.count, 2))
-                let rowH = (usableH - pad * CGFloat(count - 1)) / CGFloat(count)
+                let rowH = (h - pad * CGFloat(count + 1)) / CGFloat(count)
                 let row = order % count
-                sessions[idx].frame = CGRect(x: pad, y: layoutTopInset + CGFloat(row) * (rowH + pad), width: w - pad * 2, height: max(200, rowH))
+                sessions[idx].frame = CGRect(x: pad, y: pad + CGFloat(row) * (rowH + pad), width: w - pad * 2, height: max(200, rowH))
             case .quad2x2:
                 let colW = max(168, (w - pad * 3) / 2)
-                let rowH = max(200, (usableH - pad) / 2)
-                let col = order % 2
-                let row = (order / 2) % 2
+                let rowH = max(200, (h - pad * 3) / 2)
                 sessions[idx].frame = CGRect(
-                    x: pad + CGFloat(col) * (colW + pad),
-                    y: layoutTopInset + CGFloat(row) * (rowH + pad),
-                    width: colW,
-                    height: rowH
+                    x: pad + CGFloat(order % 2) * (colW + pad),
+                    y: pad + CGFloat((order / 2) % 2) * (rowH + pad),
+                    width: colW, height: rowH
                 )
             case .focusStrip:
                 if order == 0 {
-                    sessions[idx].frame = CGRect(x: pad, y: layoutTopInset, width: w - pad * 2, height: max(220, usableH * 0.62))
+                    sessions[idx].frame = CGRect(x: pad, y: pad, width: w - pad * 2, height: max(220, h * 0.62 - pad))
                 } else {
                     let stripCount = max(1, activeIDs.count - 1)
                     let itemW = max(168, (w - pad * CGFloat(stripCount + 1)) / CGFloat(stripCount))
-                    let topY = layoutTopInset + usableH * 0.62 + pad
-                    sessions[idx].frame = clampFrame(CGRect(
-                        x: pad + CGFloat(order - 1) * (itemW + pad),
-                        y: topY,
-                        width: itemW,
-                        height: max(190, (layoutTopInset + usableH) - topY)
-                    ))
+                    let topY = h * 0.62 + pad
+                    sessions[idx].frame = clampFrame(CGRect(x: pad + CGFloat(order - 1) * (itemW + pad), y: topY, width: itemW, height: max(180, h - topY - pad)))
                 }
             }
             saveGeometry(for: sessions[idx])
         }
         bumpRevision()
-        HapticFeedback.light()
-        logStore.log(.stage, .info, "Áp dụng bố cục \(preset.rawValue)")
     }
 
     func updateAllEffectiveFPS(_ fps: Int) {
@@ -1511,9 +1356,7 @@ final class WindowStageManager: ObservableObject {
         guard let victim = candidates.min(by: { a, b in
             if a.isMinimized != b.isMinimized { return a.isMinimized }
             return a.lastInteractionAt < b.lastInteractionAt
-        }), let idx = sessions.firstIndex(where: { $0.id == victim.id }) else {
-            return nil
-        }
+        }), let idx = sessions.firstIndex(where: { $0.id == victim.id }) else { return nil }
         sessions[idx].isFrozen = true
         sessions[idx].effectiveFPS = 0
         bumpRevision()
@@ -1521,14 +1364,12 @@ final class WindowStageManager: ObservableObject {
     }
 
     func clampFrame(_ f: CGRect) -> CGRect {
-        let maxW = max(168, canvasSize.width - 12)
-        let maxH = max(200, canvasSize.height - 108)
+        let maxW = max(168, canvasSize.width - 8)
+        let maxH = max(200, canvasSize.height - 8)
         let w = min(max(168, f.width), maxW)
         let h = min(max(200, f.height), maxH)
-        let x = min(max(6, f.origin.x), max(6, canvasSize.width - w - 6))
-        let minY: CGFloat = 54
-        let maxY: CGFloat = max(minY, canvasSize.height - layoutBottomInset - 54)
-        let y = min(max(minY, f.origin.y), maxY)
+        let x = min(max(4, f.origin.x), max(4, canvasSize.width - w - 4))
+        let y = min(max(4, f.origin.y), max(4, canvasSize.height - h - 4))
         return CGRect(x: x, y: y, width: w, height: h)
     }
 
@@ -1541,13 +1382,8 @@ final class WindowStageManager: ObservableObject {
 
     private func saveGeometry(for s: WindowSessionState) {
         let key = geometryKey(for: s)
-        savedGeometries[key] = SavedWindowGeometry(
-            key: key, x: s.frame.origin.x, y: s.frame.origin.y,
-            width: s.frame.width, height: s.frame.height, isPinned: s.isPinned
-        )
-        if let data = try? JSONEncoder().encode(Array(savedGeometries.values)) {
-            try? data.write(to: geometryURL, options: .atomic)
-        }
+        savedGeometries[key] = SavedWindowGeometry(key: key, x: s.frame.origin.x, y: s.frame.origin.y, width: s.frame.width, height: s.frame.height, isPinned: s.isPinned)
+        if let data = try? JSONEncoder().encode(Array(savedGeometries.values)) { try? data.write(to: geometryURL, options: .atomic) }
     }
 
     private func loadGeometries() {
@@ -1575,7 +1411,7 @@ final class IsolatedWebStageController: UIViewController, WKNavigationDelegate, 
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = .clear
+        view.backgroundColor = .systemBackground
 
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
@@ -1584,29 +1420,26 @@ final class IsolatedWebStageController: UIViewController, WKNavigationDelegate, 
 
         webView = WKWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = self
-        webView.isOpaque = false
-        webView.backgroundColor = UIColor.black.withAlphaComponent(0.25)
         webView.translatesAutoresizingMaskIntoConstraints = false
 
         let bar = UIStackView()
         bar.axis = .horizontal
         bar.spacing = 6
         bar.alignment = .center
-        bar.layoutMargins = UIEdgeInsets(top: 5, left: 8, bottom: 5, right: 8)
+        bar.layoutMargins = UIEdgeInsets(top: 4, left: 8, bottom: 4, right: 8)
         bar.isLayoutMarginsRelativeArrangement = true
-        bar.backgroundColor = UIColor.white.withAlphaComponent(0.05)
+        bar.backgroundColor = .secondarySystemBackground
         bar.translatesAutoresizingMaskIntoConstraints = false
 
         let backBtn = makeBarButton(symbol: "chevron.left", action: #selector(goBack))
         let reloadBtn = makeBarButton(symbol: "arrow.clockwise", action: #selector(reloadPage))
 
         addressField.text = initialURLString
-        addressField.font = .systemFont(ofSize: 11, weight: .medium)
-        addressField.textColor = .white
-        addressField.backgroundColor = UIColor.white.withAlphaComponent(0.11)
-        addressField.layer.cornerRadius = 11
-        addressField.layer.cornerCurve = .continuous
-        addressField.leftView = UIView(frame: CGRect(x: 0, y: 0, width: 9, height: 1))
+        addressField.font = .systemFont(ofSize: 12)
+        addressField.textColor = .label
+        addressField.backgroundColor = .tertiarySystemBackground
+        addressField.layer.cornerRadius = 8
+        addressField.leftView = UIView(frame: CGRect(x: 0, y: 0, width: 8, height: 1))
         addressField.leftViewMode = .always
         addressField.autocapitalizationType = .none
         addressField.autocorrectionType = .no
@@ -1620,9 +1453,6 @@ final class IsolatedWebStageController: UIViewController, WKNavigationDelegate, 
         bar.addArrangedSubview(reloadBtn)
 
         progressView.translatesAutoresizingMaskIntoConstraints = false
-        progressView.tintColor = .systemCyan
-        progressView.trackTintColor = .clear
-
         view.addSubview(bar)
         view.addSubview(progressView)
         view.addSubview(webView)
@@ -1656,8 +1486,7 @@ final class IsolatedWebStageController: UIViewController, WKNavigationDelegate, 
     }
 
     func setMuted(_ muted: Bool) {
-        let js = "document.querySelectorAll('video,audio').forEach(e=>{e.muted=\(muted ? "true" : "false");});"
-        webView?.evaluateJavaScript(js, completionHandler: nil)
+        webView?.evaluateJavaScript("document.querySelectorAll('video,audio').forEach(e=>{e.muted=\(muted ? "true" : "false");});", completionHandler: nil)
     }
 
     func setFrozen(_ frozen: Bool) {
@@ -1671,12 +1500,8 @@ final class IsolatedWebStageController: UIViewController, WKNavigationDelegate, 
 
     private func makeBarButton(symbol: String, action: Selector) -> UIButton {
         let btn = UIButton(type: .system)
-        btn.setImage(UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold)), for: .normal)
-        btn.tintColor = .white.withAlphaComponent(0.9)
-        btn.backgroundColor = UIColor.white.withAlphaComponent(0.10)
-        btn.layer.cornerRadius = 12
+        btn.setImage(UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold)), for: .normal)
         btn.widthAnchor.constraint(equalToConstant: 24).isActive = true
-        btn.heightAnchor.constraint(equalToConstant: 24).isActive = true
         btn.addTarget(self, action: action, for: .touchUpInside)
         return btn
     }
@@ -1684,20 +1509,16 @@ final class IsolatedWebStageController: UIViewController, WKNavigationDelegate, 
     private func loadURL(_ text: String) {
         var raw = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if !raw.contains("://") { raw = "https://" + raw }
-        if let url = URL(string: raw) {
-            webView.load(URLRequest(url: url))
-        }
+        if let url = URL(string: raw) { webView.load(URLRequest(url: url)) }
     }
 
     @objc private func goBack() { if webView.canGoBack { webView.goBack() } }
     @objc private func reloadPage() { webView.reload() }
-
     func textFieldShouldReturn(_ textField: UITextField) -> Bool {
         textField.resignFirstResponder()
         loadURL(textField.text ?? "")
         return true
     }
-
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         addressField.text = webView.url?.absoluteString
     }
@@ -1720,91 +1541,62 @@ struct IPAInspectorWindowView: View {
             .pickerStyle(.segmented)
             .padding(8)
 
-            ScrollView {
-                VStack(alignment: .leading, spacing: 6) {
-                    if tab == 0 {
-                        VStack(alignment: .leading, spacing: 5) {
-                            infoRow("Bundle ID", app.bundleID)
-                            infoRow("Executable", "\(app.executableName) (\(app.machOReport.extractedArch))")
-                            infoRow("File Type", "\(app.machOReport.fileTypeName)\(app.machOReport.isFatUniversal ? " [Fat]" : "")")
-                            infoRow("UUID", app.machOReport.uuidString)
-                            infoRow("MinOS / SDK", "\(app.machOReport.minOS) / \(app.machOReport.sdkVersion)")
-                            infoRow("Encrypted", app.machOReport.isEncrypted ? "YES (FairPlay)" : "NO")
-                            infoRow("CodeSig", app.machOReport.hasCodeSignature ? "Present" : "Unsigned")
-                            infoRow("Binary Size", ByteCountFormatter.string(fromByteCount: Int64(app.machOReport.binarySizeBytes), countStyle: .file))
+            List {
+                if tab == 0 {
+                    Section("Binary Info") {
+                        LabeledContent("Bundle ID", value: app.bundleID)
+                        LabeledContent("Executable", value: "\(app.executableName) (\(app.machOReport.extractedArch))")
+                        LabeledContent("Type", value: "\(app.machOReport.fileTypeName)\(app.machOReport.isFatUniversal ? " [Fat]" : "")")
+                        LabeledContent("MinOS / SDK", value: "\(app.machOReport.minOS) / \(app.machOReport.sdkVersion)")
+                        LabeledContent("Encrypted", value: app.machOReport.isEncrypted ? "YES" : "NO")
+                        LabeledContent("CodeSig", value: app.machOReport.hasCodeSignature ? "Present" : "Unsigned")
+                        LabeledContent("UUID", value: app.machOReport.uuidString)
+                    }
+                    Section("Segments (\(app.machOReport.segments.count))") {
+                        ForEach(app.machOReport.segments) { seg in
+                            LabeledContent(seg.name, value: "\(seg.sectionCount) sects • \(ByteCountFormatter.string(fromByteCount: Int64(seg.fileSize), countStyle: .memory))")
                         }
-                        .padding(10)
-                        .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-
-                        Text("Segments (\(app.machOReport.segments.count))")
-                            .font(.caption.bold()).foregroundStyle(.cyan)
-                            .padding(.top, 4)
-                        VStack(spacing: 4) {
-                            ForEach(app.machOReport.segments) { seg in
-                                HStack {
-                                    Text(seg.name).font(.system(size: 10, weight: .semibold, design: .monospaced))
-                                    Spacer()
-                                    Text("\(seg.sectionCount) sects • \(ByteCountFormatter.string(fromByteCount: Int64(seg.fileSize), countStyle: .memory))")
-                                        .font(.system(size: 10, design: .monospaced)).foregroundStyle(.secondary)
-                                }
-                                .padding(.horizontal, 10).padding(.vertical, 6)
-                                .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                            }
-                        }
-                    } else if tab == 1 {
+                    }
+                } else if tab == 1 {
+                    Section("Linked Dylibs") {
                         ForEach(app.machOReport.linkedDylibs, id: \.self) { lib in
-                            Text(lib)
-                                .font(.system(size: 10, design: .monospaced))
-                                .foregroundStyle(.white.opacity(0.9))
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(.horizontal, 8).padding(.vertical, 5)
-                                .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            Text(lib).font(.system(size: 11, design: .monospaced))
                         }
-                        if !app.machOReport.rpaths.isEmpty {
-                            Text("RPaths").font(.caption.bold()).foregroundStyle(.orange).padding(.top, 4)
+                    }
+                    if !app.machOReport.rpaths.isEmpty {
+                        Section("RPaths") {
                             ForEach(app.machOReport.rpaths, id: \.self) { rp in
-                                Text(rp).font(.system(size: 10, design: .monospaced)).foregroundStyle(.orange)
+                                Text(rp).font(.system(size: 11, design: .monospaced))
                             }
                         }
-                    } else if tab == 2 {
-                        Text("Hiển thị \(app.machOReport.objcClassSample.count)/\(app.machOReport.totalObjcClassCount) Obj-C classes")
-                            .font(.caption2).foregroundStyle(.secondary)
+                    }
+                } else if tab == 2 {
+                    Section("Obj-C Classes (\(app.machOReport.objcClassSample.count)/\(app.machOReport.totalObjcClassCount))") {
                         ForEach(app.machOReport.objcClassSample, id: \.self) { cls in
-                            Text(cls).font(.system(size: 10, design: .monospaced)).foregroundStyle(.mint)
+                            Text(cls).font(.system(size: 11, design: .monospaced))
                         }
-                    } else {
+                    }
+                } else {
+                    Section {
                         Button("Reset /Data Sandbox", role: .destructive, action: onResetData)
-                            .buttonStyle(.bordered).controlSize(.small)
+                    }
+                    Section("Workspace Files") {
                         ForEach(workspaceFiles, id: \.self) { f in
-                            Text(f).font(.system(size: 10, design: .monospaced)).foregroundStyle(.white.opacity(0.82))
+                            Text(f).font(.system(size: 11, design: .monospaced))
                         }
                     }
                 }
-                .padding(.horizontal, 10)
-                .padding(.bottom, 12)
             }
-        }
-        .background(Color.clear)
-    }
-
-    private func infoRow(_ k: String, _ v: String) -> some View {
-        HStack(alignment: .top) {
-            Text(k).font(.system(size: 10, weight: .semibold)).foregroundStyle(.secondary).frame(width: 78, alignment: .leading)
-            Text(v).font(.system(size: 10, design: .monospaced)).foregroundStyle(.white).textSelection(.enabled)
-            Spacer(minLength: 0)
+            .listStyle(.insetGrouped)
         }
     }
 }
 
-// MARK: Floating Liquid Glass Window Container (Concentric 24pt + Elevation Shadow)
+// MARK: Native Floating Window Container
 
 final class FloatingWindowContainerView: UIView {
     let sessionID: UUID
-
-    private let glassShell = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterialDark))
-    private let topSheenLine = UIView()
-    private let titleBar = UIView()
-    private let titleDivider = UIView()
+    private let titleBar = UIVisualEffectView(effect: UIBlurEffect(style: .systemChromeMaterialDark))
     private let titleLabel = UILabel()
     private let statusBadge = UILabel()
     private let pinBtn = UIButton(type: .system)
@@ -1813,12 +1605,11 @@ final class FloatingWindowContainerView: UIView {
     private let minBtn = UIButton(type: .system)
     private let closeBtn = UIButton(type: .system)
     private let contentHost = UIView()
-    private let freezeOverlay = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterialDark))
+    private let freezeOverlay = UIVisualEffectView(effect: UIBlurEffect(style: .systemMaterialDark))
     private let resizeHandle = UIView()
 
     private var dragOrigin = CGPoint.zero
     private var resizeStartSize = CGSize.zero
-    private let cornerRadius: CGFloat = 24
 
     var onFocus: (() -> Void)?
     var onFrameChanged: ((CGRect) -> Void)?
@@ -1837,156 +1628,98 @@ final class FloatingWindowContainerView: UIView {
     }
     required init?(coder: NSCoder) { fatalError() }
 
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        layer.shadowPath = UIBezierPath(roundedRect: bounds, cornerRadius: cornerRadius).cgPath
-    }
-
     private func setupUI() {
-        backgroundColor = .clear
-        clipsToBounds = false
-        layer.shadowColor = UIColor.black.cgColor
-        layer.shadowOpacity = 0.55
-        layer.shadowRadius = 22
-        layer.shadowOffset = CGSize(width: 0, height: 12)
-
-        glassShell.translatesAutoresizingMaskIntoConstraints = false
-        glassShell.layer.cornerRadius = cornerRadius
-        glassShell.layer.cornerCurve = .continuous
-        glassShell.layer.borderWidth = 1.0
-        glassShell.layer.borderColor = UIColor.white.withAlphaComponent(0.28).cgColor
-        glassShell.clipsToBounds = true
-        addSubview(glassShell)
-
-        let root = glassShell.contentView
-
-        topSheenLine.translatesAutoresizingMaskIntoConstraints = false
-        topSheenLine.backgroundColor = UIColor.white.withAlphaComponent(0.24)
-        root.addSubview(topSheenLine)
+        backgroundColor = .secondarySystemBackground
+        layer.cornerRadius = 20
+        layer.cornerCurve = .continuous
+        layer.borderWidth = 1
+        layer.borderColor = UIColor.separator.cgColor
+        clipsToBounds = true
 
         titleBar.translatesAutoresizingMaskIntoConstraints = false
-        titleBar.backgroundColor = UIColor.white.withAlphaComponent(0.06)
-        root.addSubview(titleBar)
-
-        titleDivider.translatesAutoresizingMaskIntoConstraints = false
-        titleDivider.backgroundColor = UIColor.white.withAlphaComponent(0.12)
-        root.addSubview(titleDivider)
+        addSubview(titleBar)
 
         titleLabel.font = .systemFont(ofSize: 13, weight: .semibold)
-        titleLabel.textColor = .white
+        titleLabel.textColor = .label
         titleLabel.lineBreakMode = .byTruncatingTail
 
         statusBadge.font = .monospacedSystemFont(ofSize: 9, weight: .bold)
-        statusBadge.textColor = .systemCyan
-        statusBadge.backgroundColor = UIColor.systemCyan.withAlphaComponent(0.18)
-        statusBadge.layer.cornerRadius = 8
-        statusBadge.layer.cornerCurve = .continuous
+        statusBadge.textColor = .systemBlue
+        statusBadge.backgroundColor = UIColor.systemBlue.withAlphaComponent(0.16)
+        statusBadge.layer.cornerRadius = 6
         statusBadge.clipsToBounds = true
         statusBadge.textAlignment = .center
-        statusBadge.widthAnchor.constraint(greaterThanOrEqualToConstant: 42).isActive = true
-        statusBadge.heightAnchor.constraint(equalToConstant: 18).isActive = true
+        statusBadge.widthAnchor.constraint(greaterThanOrEqualToConstant: 40).isActive = true
 
-        configureGlassCircleButton(pinBtn, symbol: "pin", tint: .white.withAlphaComponent(0.75), action: #selector(tapPin))
-        configureGlassCircleButton(muteBtn, symbol: "speaker.wave.2", tint: .white.withAlphaComponent(0.75), action: #selector(tapMute))
-        configureGlassCircleButton(freezeBtn, symbol: "snowflake", tint: .white.withAlphaComponent(0.75), action: #selector(tapFreeze))
-        configureGlassCircleButton(minBtn, symbol: "minus", tint: .systemYellow, action: #selector(tapMin))
-        configureGlassCircleButton(closeBtn, symbol: "xmark", tint: .systemRed, action: #selector(tapClose))
+        configureBtn(pinBtn, symbol: "pin", tint: .secondaryLabel, action: #selector(tapPin))
+        configureBtn(muteBtn, symbol: "speaker.wave.2", tint: .secondaryLabel, action: #selector(tapMute))
+        configureBtn(freezeBtn, symbol: "snowflake", tint: .secondaryLabel, action: #selector(tapFreeze))
+        configureBtn(minBtn, symbol: "minus", tint: .systemYellow, action: #selector(tapMin))
+        configureBtn(closeBtn, symbol: "xmark", tint: .systemRed, action: #selector(tapClose))
 
         let stack = UIStackView(arrangedSubviews: [titleLabel, statusBadge, pinBtn, muteBtn, freezeBtn, minBtn, closeBtn])
         stack.axis = .horizontal
-        stack.spacing = 5
+        stack.spacing = 4
         stack.alignment = .center
         stack.translatesAutoresizingMaskIntoConstraints = false
-        titleBar.addSubview(stack)
+        titleBar.contentView.addSubview(stack)
 
         contentHost.translatesAutoresizingMaskIntoConstraints = false
         contentHost.clipsToBounds = true
-        contentHost.backgroundColor = .clear
-        root.addSubview(contentHost)
+        addSubview(contentHost)
 
         freezeOverlay.translatesAutoresizingMaskIntoConstraints = false
         freezeOverlay.isHidden = true
-        let frozenPill = UILabel()
-        frozenPill.text = "  FROZEN • RAM SAVED  "
-        frozenPill.font = .monospacedSystemFont(ofSize: 11, weight: .bold)
-        frozenPill.textColor = .white
-        frozenPill.backgroundColor = UIColor.systemCyan.withAlphaComponent(0.28)
-        frozenPill.layer.cornerRadius = 14
-        frozenPill.layer.cornerCurve = .continuous
-        frozenPill.clipsToBounds = true
-        frozenPill.translatesAutoresizingMaskIntoConstraints = false
-        frozenPill.heightAnchor.constraint(equalToConstant: 28).isActive = true
-        freezeOverlay.contentView.addSubview(frozenPill)
-        root.addSubview(freezeOverlay)
+        let frozenLabel = UILabel()
+        frozenLabel.text = "FROZEN"
+        frozenLabel.font = .systemFont(ofSize: 13, weight: .bold)
+        frozenLabel.textColor = .secondaryLabel
+        frozenLabel.translatesAutoresizingMaskIntoConstraints = false
+        freezeOverlay.contentView.addSubview(frozenLabel)
+        addSubview(freezeOverlay)
 
         resizeHandle.translatesAutoresizingMaskIntoConstraints = false
-        resizeHandle.backgroundColor = UIColor.white.withAlphaComponent(0.16)
-        resizeHandle.layer.cornerRadius = 13
-        resizeHandle.layer.borderWidth = 0.7
-        resizeHandle.layer.borderColor = UIColor.white.withAlphaComponent(0.32).cgColor
-        let gripIcon = UIImageView(image: UIImage(systemName: "arrow.up.left.and.arrow.down.right", withConfiguration: UIImage.SymbolConfiguration(pointSize: 10, weight: .bold)))
-        gripIcon.tintColor = .white.withAlphaComponent(0.85)
-        gripIcon.translatesAutoresizingMaskIntoConstraints = false
-        resizeHandle.addSubview(gripIcon)
-        root.addSubview(resizeHandle)
+        resizeHandle.backgroundColor = UIColor.tertiaryLabel.withAlphaComponent(0.35)
+        resizeHandle.layer.cornerRadius = 11
+        addSubview(resizeHandle)
 
         NSLayoutConstraint.activate([
-            glassShell.topAnchor.constraint(equalTo: topAnchor),
-            glassShell.leadingAnchor.constraint(equalTo: leadingAnchor),
-            glassShell.trailingAnchor.constraint(equalTo: trailingAnchor),
-            glassShell.bottomAnchor.constraint(equalTo: bottomAnchor),
+            titleBar.topAnchor.constraint(equalTo: topAnchor),
+            titleBar.leadingAnchor.constraint(equalTo: leadingAnchor),
+            titleBar.trailingAnchor.constraint(equalTo: trailingAnchor),
+            titleBar.heightAnchor.constraint(equalToConstant: 38),
 
-            topSheenLine.topAnchor.constraint(equalTo: root.topAnchor),
-            topSheenLine.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
-            topSheenLine.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
-            topSheenLine.heightAnchor.constraint(equalToConstant: 1),
+            stack.leadingAnchor.constraint(equalTo: titleBar.contentView.leadingAnchor, constant: 10),
+            stack.trailingAnchor.constraint(equalTo: titleBar.contentView.trailingAnchor, constant: -8),
+            stack.centerYAnchor.constraint(equalTo: titleBar.contentView.centerYAnchor),
 
-            titleBar.topAnchor.constraint(equalTo: root.topAnchor),
-            titleBar.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            titleBar.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            titleBar.heightAnchor.constraint(equalToConstant: 42),
-
-            titleDivider.topAnchor.constraint(equalTo: titleBar.bottomAnchor),
-            titleDivider.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            titleDivider.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            titleDivider.heightAnchor.constraint(equalToConstant: 0.5),
-
-            stack.leadingAnchor.constraint(equalTo: titleBar.leadingAnchor, constant: 12),
-            stack.trailingAnchor.constraint(equalTo: titleBar.trailingAnchor, constant: -10),
-            stack.centerYAnchor.constraint(equalTo: titleBar.centerYAnchor),
-
-            contentHost.topAnchor.constraint(equalTo: titleDivider.bottomAnchor),
-            contentHost.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            contentHost.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            contentHost.bottomAnchor.constraint(equalTo: root.bottomAnchor),
+            contentHost.topAnchor.constraint(equalTo: titleBar.bottomAnchor),
+            contentHost.leadingAnchor.constraint(equalTo: leadingAnchor),
+            contentHost.trailingAnchor.constraint(equalTo: trailingAnchor),
+            contentHost.bottomAnchor.constraint(equalTo: bottomAnchor),
 
             freezeOverlay.topAnchor.constraint(equalTo: contentHost.topAnchor),
             freezeOverlay.leadingAnchor.constraint(equalTo: contentHost.leadingAnchor),
             freezeOverlay.trailingAnchor.constraint(equalTo: contentHost.trailingAnchor),
             freezeOverlay.bottomAnchor.constraint(equalTo: contentHost.bottomAnchor),
-            frozenPill.centerXAnchor.constraint(equalTo: freezeOverlay.contentView.centerXAnchor),
-            frozenPill.centerYAnchor.constraint(equalTo: freezeOverlay.contentView.centerYAnchor),
+            frozenLabel.centerXAnchor.constraint(equalTo: freezeOverlay.contentView.centerXAnchor),
+            frozenLabel.centerYAnchor.constraint(equalTo: freezeOverlay.contentView.centerYAnchor),
 
-            resizeHandle.widthAnchor.constraint(equalToConstant: 26),
-            resizeHandle.heightAnchor.constraint(equalToConstant: 26),
-            resizeHandle.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -6),
-            resizeHandle.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -6),
-            gripIcon.centerXAnchor.constraint(equalTo: resizeHandle.centerXAnchor),
-            gripIcon.centerYAnchor.constraint(equalTo: resizeHandle.centerYAnchor)
+            resizeHandle.widthAnchor.constraint(equalToConstant: 22),
+            resizeHandle.heightAnchor.constraint(equalToConstant: 22),
+            resizeHandle.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
+            resizeHandle.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -4)
         ])
 
-        let pan = UIPanGestureRecognizer(target: self, action: #selector(handleTitlePan(_:)))
-        titleBar.addGestureRecognizer(pan)
-        let dblTap = UITapGestureRecognizer(target: self, action: #selector(handleDoubleTap))
-        dblTap.numberOfTapsRequired = 2
-        titleBar.addGestureRecognizer(dblTap)
-        let resizePan = UIPanGestureRecognizer(target: self, action: #selector(handleResizePan(_:)))
-        resizeHandle.addGestureRecognizer(resizePan)
+        titleBar.addGestureRecognizer(UIPanGestureRecognizer(target: self, action: #selector(handleTitlePan(_:))))
+        let dbl = UITapGestureRecognizer(target: self, action: #selector(handleDoubleTap))
+        dbl.numberOfTapsRequired = 2
+        titleBar.addGestureRecognizer(dbl)
+        resizeHandle.addGestureRecognizer(UIPanGestureRecognizer(target: self, action: #selector(handleResizePan(_:))))
     }
 
     func attachContentView(_ childView: UIView) {
         contentHost.subviews.forEach { $0.removeFromSuperview() }
-        childView.backgroundColor = .clear
         childView.translatesAutoresizingMaskIntoConstraints = false
         contentHost.addSubview(childView)
         NSLayoutConstraint.activate([
@@ -2002,33 +1735,17 @@ final class FloatingWindowContainerView: UIView {
         if state.isFrozen {
             statusBadge.text = " FRZ "
             statusBadge.textColor = .systemRed
-            statusBadge.backgroundColor = UIColor.systemRed.withAlphaComponent(0.20)
-            glassShell.layer.borderColor = UIColor.systemRed.withAlphaComponent(0.65).cgColor
-        } else if state.effectiveFPS <= 5 {
-            statusBadge.text = " \(state.effectiveFPS)FPS "
-            statusBadge.textColor = .systemOrange
-            statusBadge.backgroundColor = UIColor.systemOrange.withAlphaComponent(0.20)
-            glassShell.layer.borderColor = UIColor.systemOrange.withAlphaComponent(0.65).cgColor
+            layer.borderColor = UIColor.systemRed.withAlphaComponent(0.6).cgColor
         } else {
             statusBadge.text = " \(state.effectiveFPS)FPS "
-            statusBadge.textColor = .systemCyan
-            statusBadge.backgroundColor = UIColor.systemCyan.withAlphaComponent(0.20)
-            glassShell.layer.borderColor = isActive
-                ? UIColor.systemCyan.withAlphaComponent(0.75).cgColor
-                : UIColor.white.withAlphaComponent(0.26).cgColor
+            statusBadge.textColor = state.effectiveFPS <= 5 ? .systemOrange : .systemBlue
+            layer.borderColor = isActive ? UIColor.systemBlue.withAlphaComponent(0.75).cgColor : UIColor.separator.cgColor
         }
-
         pinBtn.setImage(UIImage(systemName: state.isPinned ? "pin.fill" : "pin"), for: .normal)
-        pinBtn.tintColor = state.isPinned ? .systemCyan : .white.withAlphaComponent(0.75)
-        pinBtn.backgroundColor = state.isPinned ? UIColor.systemCyan.withAlphaComponent(0.24) : UIColor.white.withAlphaComponent(0.10)
-
+        pinBtn.tintColor = state.isPinned ? .systemBlue : .secondaryLabel
         muteBtn.setImage(UIImage(systemName: state.isMuted ? "speaker.slash.fill" : "speaker.wave.2"), for: .normal)
-        muteBtn.tintColor = state.isMuted ? .systemOrange : .white.withAlphaComponent(0.75)
-        muteBtn.backgroundColor = state.isMuted ? UIColor.systemOrange.withAlphaComponent(0.24) : UIColor.white.withAlphaComponent(0.10)
-
-        freezeBtn.tintColor = state.isFrozen ? .systemCyan : .white.withAlphaComponent(0.75)
-        freezeBtn.backgroundColor = state.isFrozen ? UIColor.systemCyan.withAlphaComponent(0.24) : UIColor.white.withAlphaComponent(0.10)
-
+        muteBtn.tintColor = state.isMuted ? .systemOrange : .secondaryLabel
+        freezeBtn.tintColor = state.isFrozen ? .systemBlue : .secondaryLabel
         freezeOverlay.isHidden = !state.isFrozen
     }
 
@@ -2038,32 +1755,23 @@ final class FloatingWindowContainerView: UIView {
         return hit
     }
 
-    private func configureGlassCircleButton(_ btn: UIButton, symbol: String, tint: UIColor, action: Selector) {
-        btn.setImage(UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 10.5, weight: .semibold)), for: .normal)
+    private func configureBtn(_ btn: UIButton, symbol: String, tint: UIColor, action: Selector) {
+        btn.setImage(UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold)), for: .normal)
         btn.tintColor = tint
-        btn.backgroundColor = UIColor.white.withAlphaComponent(0.10)
-        btn.layer.cornerRadius = 13
-        btn.widthAnchor.constraint(equalToConstant: 26).isActive = true
-        btn.heightAnchor.constraint(equalToConstant: 26).isActive = true
+        btn.widthAnchor.constraint(equalToConstant: 24).isActive = true
+        btn.heightAnchor.constraint(equalToConstant: 24).isActive = true
         btn.addTarget(self, action: action, for: .touchUpInside)
     }
 
     @objc private func handleTitlePan(_ g: UIPanGestureRecognizer) {
         guard let parent = superview else { return }
         switch g.state {
-        case .began:
-            onFocus?()
-            dragOrigin = frame.origin
+        case .began: onFocus?(); dragOrigin = frame.origin
         case .changed:
             let t = g.translation(in: parent)
-            var next = CGRect(x: dragOrigin.x + t.x, y: dragOrigin.y + t.y, width: frame.width, height: frame.height)
-            let snap: CGFloat = 12
-            if abs(next.minX - 6) < snap { next.origin.x = 6 }
-            if abs(next.minY - 108) < snap { next.origin.y = 108 }
-            if abs(next.maxX - (parent.bounds.width - 6)) < snap { next.origin.x = parent.bounds.width - 6 - next.width }
+            let next = CGRect(x: dragOrigin.x + t.x, y: dragOrigin.y + t.y, width: frame.width, height: frame.height)
             frame = clampClosure?(next) ?? next
-        case .ended, .cancelled:
-            onFrameChanged?(frame)
+        case .ended, .cancelled: onFrameChanged?(frame)
         default: break
         }
     }
@@ -2071,15 +1779,12 @@ final class FloatingWindowContainerView: UIView {
     @objc private func handleResizePan(_ g: UIPanGestureRecognizer) {
         guard let parent = superview else { return }
         switch g.state {
-        case .began:
-            onFocus?()
-            resizeStartSize = frame.size
+        case .began: onFocus?(); resizeStartSize = frame.size
         case .changed:
             let t = g.translation(in: parent)
-            let candidate = CGRect(x: frame.origin.x, y: frame.origin.y, width: resizeStartSize.width + t.x, height: resizeStartSize.height + t.y)
-            frame = clampClosure?(candidate) ?? candidate
-        case .ended, .cancelled:
-            onFrameChanged?(frame)
+            let next = CGRect(x: frame.origin.x, y: frame.origin.y, width: resizeStartSize.width + t.x, height: resizeStartSize.height + t.y)
+            frame = clampClosure?(next) ?? next
+        case .ended, .cancelled: onFrameChanged?(frame)
         default: break
         }
     }
@@ -2111,8 +1816,7 @@ final class StageCanvasViewController: UIViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = .clear
-        view.isOpaque = false
+        view.backgroundColor = .black
     }
 
     override func viewDidLayoutSubviews() {
@@ -2134,8 +1838,7 @@ final class StageCanvasViewController: UIViewController {
             }
         }
 
-        let ordered = stageManager.sessions.sorted { $0.zIndex < $1.zIndex }
-        for session in ordered {
+        for session in stageManager.sessions.sorted(by: { $0.zIndex < $1.zIndex }) {
             let container: FloatingWindowContainerView
             if let existing = containers[session.id] {
                 container = existing
@@ -2164,17 +1867,14 @@ final class StageCanvasViewController: UIViewController {
     }
 
     func activeWindowViewsForPiP() -> [(view: UIView, isActive: Bool, isFrozen: Bool)] {
-        let visible = stageManager.visibleSessions.prefix(4)
-        return visible.compactMap { s in
+        stageManager.visibleSessions.prefix(4).compactMap { s in
             guard let v = containers[s.id] else { return nil }
             return (v, stageManager.activeSessionID == s.id, s.isFrozen)
         }
     }
 
     private func bindCallbacks(container: FloatingWindowContainerView, sessionID: UUID) {
-        container.clampClosure = { [weak self] rect in
-            self?.stageManager.clampFrame(rect) ?? rect
-        }
+        container.clampClosure = { [weak self] rect in self?.stageManager.clampFrame(rect) ?? rect }
         container.onFocus = { [weak self] in self?.stageManager.focus(id: sessionID) }
         container.onFrameChanged = { [weak self] rect in self?.stageManager.updateFrame(id: sessionID, frame: rect) }
         container.onDoubleTapTitle = { [weak self] in self?.stageManager.toggleMaximize(id: sessionID) }
@@ -2192,16 +1892,11 @@ final class StageCanvasViewController: UIViewController {
         case .ipaInspector(let appID):
             if let app = workspaceManager.apps.first(where: { $0.id == appID }) {
                 let files = workspaceManager.listWorkspaceEntries(for: app)
-                let root = IPAInspectorWindowView(app: app, workspaceFiles: files) { [weak workspaceManager] in
+                return UIHostingController(rootView: IPAInspectorWindowView(app: app, workspaceFiles: files) { [weak workspaceManager] in
                     workspaceManager?.resetAppData(for: app)
-                }
-                let hosting = UIHostingController(rootView: root)
-                hosting.view.backgroundColor = .clear
-                return hosting
+                })
             }
-            let fallback = UIHostingController(rootView: Text("Workspace không tồn tại").foregroundStyle(.secondary))
-            fallback.view.backgroundColor = .clear
-            return fallback
+            return UIHostingController(rootView: Text("Workspace không tồn tại").foregroundStyle(.secondary))
         }
     }
 }
@@ -2209,14 +1904,13 @@ final class StageCanvasViewController: UIViewController {
 struct StageCanvasRepresentable: UIViewControllerRepresentable {
     let controller: StageCanvasViewController
     let revision: Int
-
     func makeUIViewController(context: Context) -> StageCanvasViewController { controller }
     func updateUIViewController(_ uiViewController: StageCanvasViewController, context: Context) {
         uiViewController.syncWindows()
     }
 }
 
-// MARK: Metal Multi-Cam PiP Engine (Runtime-Compiled MSL 2.4 + Zero-Copy CVPixelBufferPool)
+// MARK: Metal Multi-Cam PiP Engine
 
 struct GridCompositorUniforms {
     var layoutMode: UInt32
@@ -2244,7 +1938,6 @@ struct PiPHostViewRepresentable: UIViewRepresentable {
 @MainActor
 final class MetalPiPEngine: NSObject, ObservableObject {
     @Published private(set) var isPiPActive = false
-    @Published private(set) var isPiPPossible = false
     @Published var layoutMode: PiPLayoutMode = .grid2x2
     @Published var resolutionScale: Double = 0.75 { didSet { rebuildOutputPool() } }
     @Published var targetFPS: Int = 10
@@ -2264,7 +1957,6 @@ final class MetalPiPEngine: NSObject, ObservableObject {
     private let slotHeight = 480
     private var slotTextures: [MTLTexture] = []
     private var slotScratchBuffers: [[UInt8]] = []
-    private var outputSize = CGSize(width: 720, height: 406)
     private var heartbeatPhase: UInt32 = 0
 
     private static let mslSource = """
@@ -2304,17 +1996,14 @@ final class MetalPiPEngine: NSObject, ObservableObject {
         constant GridCompositorUniforms& u [[buffer(0)]],
         uint2 gid [[thread_position_in_grid]]
     ) {
-        if (gid.x >= outTex.get_width() || gid.y >= outTex.get_height()) {
-            return;
-        }
+        if (gid.x >= outTex.get_width() || gid.y >= outTex.get_height()) return;
 
         if (u.blackoutMode == 1) {
             uint corner = u.heartbeatPhase & 3;
             uint px = (corner == 1 || corner == 3) ? (u.outputWidth - 3) : 1;
             uint py = (corner >= 2) ? (u.outputHeight - 3) : 1;
             bool isDot = (gid.x >= px && gid.x < px + 2 && gid.y >= py && gid.y < py + 2);
-            half4 col = isDot ? half4(0.02h, 0.14h, 0.18h, 1.0h) : half4(0.0h, 0.0h, 0.0h, 1.0h);
-            outTex.write(col, gid);
+            outTex.write(isDot ? half4(0.02h, 0.14h, 0.18h, 1.0h) : half4(0.0h, 0.0h, 0.0h, 1.0h), gid);
             return;
         }
 
@@ -2330,17 +2019,14 @@ final class MetalPiPEngine: NSObject, ObservableObject {
         uint lx = gid.x - col * cellW;
         uint ly = gid.y - row * cellH;
         uint bw = max(1u, u.borderWidth);
-        bool onBorder = (lx < bw || ly < bw || lx + bw >= cellW || ly + bw >= cellH);
-
-        if (onBorder) {
+        if (lx < bw || ly < bw || lx + bw >= cellW || ly + bw >= cellH) {
             bool isActive = (int(slot) == u.activeSlotIndex && slot < u.activeCount);
-            half4 borderCol = isActive ? half4(0.0h, 0.85h, 1.0h, 1.0h) : half4(0.14h, 0.16h, 0.22h, 1.0h);
-            outTex.write(borderCol, gid);
+            outTex.write(isActive ? half4(0.0h, 0.55h, 1.0h, 1.0h) : half4(0.16h, 0.16h, 0.18h, 1.0h), gid);
             return;
         }
 
         if (slot >= u.activeCount) {
-            outTex.write(half4(0.03h, 0.04h, 0.06h, 1.0h), gid);
+            outTex.write(half4(0.04h, 0.04h, 0.05h, 1.0h), gid);
             return;
         }
 
@@ -2349,15 +2035,13 @@ final class MetalPiPEngine: NSObject, ObservableObject {
         float2 uv = float2(float(lx) / float(cellW), float(ly) / float(cellH));
 
         if (texAspect > cellAspect) {
-            float scaleY = texAspect / cellAspect;
-            uv.y = (uv.y - 0.5f) * scaleY + 0.5f;
+            uv.y = (uv.y - 0.5f) * (texAspect / cellAspect) + 0.5f;
         } else {
-            float scaleX = cellAspect / texAspect;
-            uv.x = (uv.x - 0.5f) * scaleX + 0.5f;
+            uv.x = (uv.x - 0.5f) * (cellAspect / texAspect) + 0.5f;
         }
 
         if (uv.x < 0.0f || uv.x > 1.0f || uv.y < 0.0f || uv.y > 1.0f) {
-            outTex.write(half4(0.03h, 0.04h, 0.06h, 1.0h), gid);
+            outTex.write(half4(0.04h, 0.04h, 0.05h, 1.0h), gid);
             return;
         }
 
@@ -2381,19 +2065,16 @@ final class MetalPiPEngine: NSObject, ObservableObject {
     }
 
     private func setupMetal() {
-        guard let device else {
-            logStore.log(.pip, .error, "Không tìm thấy GPU Metal.")
-            return
-        }
+        guard let device else { return }
         do {
-            let library = try device.makeLibrary(source: Self.mslSource, options: nil)
-            guard let fn = library.makeFunction(name: "composeMultiWindowGrid") else { return }
-            pipelineState = try device.makeComputePipelineState(function: fn)
+            let lib = try device.makeLibrary(source: Self.mslSource, options: nil)
+            if let fn = lib.makeFunction(name: "composeMultiWindowGrid") {
+                pipelineState = try device.makeComputePipelineState(function: fn)
+            }
         } catch {
-            logStore.log(.pip, .error, "Biên dịch shader Metal lỗi: \(error.localizedDescription)")
+            logStore.log(.pip, .error, "Metal shader lỗi: \(error.localizedDescription)")
             return
         }
-
         var cache: CVMetalTextureCache?
         CVMetalTextureCacheCreate(kCFAllocatorDefault, nil, device, nil, &cache)
         textureCache = cache
@@ -2409,29 +2090,17 @@ final class MetalPiPEngine: NSObject, ObservableObject {
         hostView.alpha = 0.01
         hostView.isUserInteractionEnabled = false
         hostView.displayLayer.videoGravity = .resizeAspect
-
-        guard AVPictureInPictureController.isPictureInPictureSupported() else {
-            logStore.log(.pip, .warn, "Thiết bị không hỗ trợ PiP.")
-            return
-        }
-        let source = AVPictureInPictureController.ContentSource(
-            sampleBufferDisplayLayer: hostView.displayLayer,
-            playbackDelegate: self
-        )
+        guard AVPictureInPictureController.isPictureInPictureSupported() else { return }
+        let source = AVPictureInPictureController.ContentSource(sampleBufferDisplayLayer: hostView.displayLayer, playbackDelegate: self)
         let controller = AVPictureInPictureController(contentSource: source)
         controller.delegate = self
         controller.canStartPictureInPictureAutomaticallyFromInline = true
         pipController = controller
-        isPiPPossible = controller.isPictureInPicturePossible
     }
 
     func rebuildOutputPool() {
-        let baseW = 960.0 * resolutionScale
-        let baseH = 540.0 * resolutionScale
-        let w = max(240, Int(baseW) & ~1)
-        let h = max(136, Int(baseH) & ~1)
-        outputSize = CGSize(width: w, height: h)
-
+        let w = max(240, Int(960.0 * resolutionScale) & ~1)
+        let h = max(136, Int(540.0 * resolutionScale) & ~1)
         let poolAttrs: [String: Any] = [kCVPixelBufferPoolMinimumBufferCountKey as String: 3]
         let bufAttrs: [String: Any] = [
             kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
@@ -2447,9 +2116,7 @@ final class MetalPiPEngine: NSObject, ObservableObject {
     }
 
     func flushTextureCache() {
-        if let cache = textureCache {
-            CVMetalTextureCacheFlush(cache, 0)
-        }
+        if let cache = textureCache { CVMetalTextureCacheFlush(cache, 0) }
     }
 
     func togglePiP(from canvas: StageCanvasViewController) {
@@ -2463,9 +2130,7 @@ final class MetalPiPEngine: NSObject, ObservableObject {
     }
 
     func renderAndEnqueueFrame(from canvas: StageCanvasViewController) {
-        guard let pipelineState, let commandQueue, let textureCache, let pool = pixelBufferPool,
-              slotTextures.count == 4 else { return }
-
+        guard let pipelineState, let commandQueue, let textureCache, let pool = pixelBufferPool, slotTextures.count == 4 else { return }
         let windows = canvas.activeWindowViewsForPiP()
         var activeSlot: Int32 = -1
         var frozenMask: UInt32 = 0
@@ -2478,42 +2143,28 @@ final class MetalPiPEngine: NSObject, ObservableObject {
             }
         }
 
-        var outPixelBuffer: CVPixelBuffer?
-        let poolStatus = CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &outPixelBuffer)
-        guard poolStatus == kCVReturnSuccess, let pixelBuffer = outPixelBuffer else { return }
-
-        let w = CVPixelBufferGetWidth(pixelBuffer)
-        let h = CVPixelBufferGetHeight(pixelBuffer)
+        var outPB: CVPixelBuffer?
+        guard CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &outPB) == kCVReturnSuccess, let pixelBuffer = outPB else { return }
+        let w = CVPixelBufferGetWidth(pixelBuffer), h = CVPixelBufferGetHeight(pixelBuffer)
         var cvTex: CVMetalTexture?
-        let texStatus = CVMetalTextureCacheCreateTextureFromImage(
-            kCFAllocatorDefault, textureCache, pixelBuffer, nil, .bgra8Unorm, w, h, 0, &cvTex
-        )
-        guard texStatus == kCVReturnSuccess, let cvTex, let outMTLTex = CVMetalTextureGetTexture(cvTex) else { return }
+        guard CVMetalTextureCacheCreateTextureFromImage(kCFAllocatorDefault, textureCache, pixelBuffer, nil, .bgra8Unorm, w, h, 0, &cvTex) == kCVReturnSuccess,
+              let cvTex, let outMTLTex = CVMetalTextureGetTexture(cvTex) else { return }
 
         heartbeatPhase &+= 1
         var uniforms = GridCompositorUniforms(
-            layoutMode: layoutMode.rawValue,
-            activeCount: UInt32(windows.count),
-            outputWidth: UInt32(w),
-            outputHeight: UInt32(h),
-            borderWidth: 2,
-            activeSlotIndex: activeSlot,
-            frozenMask: frozenMask,
-            blackoutMode: blackoutMode ? 1 : 0,
-            heartbeatPhase: heartbeatPhase
+            layoutMode: layoutMode.rawValue, activeCount: UInt32(windows.count),
+            outputWidth: UInt32(w), outputHeight: UInt32(h), borderWidth: 2,
+            activeSlotIndex: activeSlot, frozenMask: frozenMask,
+            blackoutMode: blackoutMode ? 1 : 0, heartbeatPhase: heartbeatPhase
         )
 
-        guard let cmdBuf = commandQueue.makeCommandBuffer(),
-              let encoder = cmdBuf.makeComputeCommandEncoder() else { return }
-        encoder.setComputePipelineState(pipelineState)
-        for i in 0..<4 { encoder.setTexture(slotTextures[i], index: i) }
-        encoder.setTexture(outMTLTex, index: 4)
-        encoder.setBytes(&uniforms, length: MemoryLayout<GridCompositorUniforms>.stride, index: 0)
-
-        let tgSize = MTLSize(width: 16, height: 16, depth: 1)
-        let gridSize = MTLSize(width: (w + 15) / 16, height: (h + 15) / 16, depth: 1)
-        encoder.dispatchThreadgroups(gridSize, threadsPerThreadgroup: tgSize)
-        encoder.endEncoding()
+        guard let cmdBuf = commandQueue.makeCommandBuffer(), let enc = cmdBuf.makeComputeCommandEncoder() else { return }
+        enc.setComputePipelineState(pipelineState)
+        for i in 0..<4 { enc.setTexture(slotTextures[i], index: i) }
+        enc.setTexture(outMTLTex, index: 4)
+        enc.setBytes(&uniforms, length: MemoryLayout<GridCompositorUniforms>.stride, index: 0)
+        enc.dispatchThreadgroups(MTLSize(width: (w + 15) / 16, height: (h + 15) / 16, depth: 1), threadsPerThreadgroup: MTLSize(width: 16, height: 16, depth: 1))
+        enc.endEncoding()
         cmdBuf.commit()
         cmdBuf.waitUntilCompleted()
 
@@ -2522,17 +2173,14 @@ final class MetalPiPEngine: NSObject, ObservableObject {
 
     private func captureViewIntoSlot(_ targetView: UIView, slotIndex: Int) {
         guard slotIndex < slotScratchBuffers.count, targetView.bounds.width > 1, targetView.bounds.height > 1 else { return }
-        let w = slotWidth
-        let h = slotHeight
-        let bpr = w * 4
-        let colorSpace = CGColorSpaceCreateDeviceRGB()
-        let bitmapInfo = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
-
+        let w = slotWidth, h = slotHeight, bpr = w * 4
+        let cs = CGColorSpaceCreateDeviceRGB()
+        let info = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
         autoreleasepool {
             slotScratchBuffers[slotIndex].withUnsafeMutableBytes { raw in
                 guard let base = raw.baseAddress,
-                      let ctx = CGContext(data: base, width: w, height: h, bitsPerComponent: 8, bytesPerRow: bpr, space: colorSpace, bitmapInfo: bitmapInfo) else { return }
-                ctx.setFillColor(UIColor(red: 0.04, green: 0.05, blue: 0.08, alpha: 1).cgColor)
+                      let ctx = CGContext(data: base, width: w, height: h, bitsPerComponent: 8, bytesPerRow: bpr, space: cs, bitmapInfo: info) else { return }
+                ctx.setFillColor(UIColor.black.cgColor)
                 ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
                 ctx.translateBy(x: 0, y: CGFloat(h))
                 ctx.scaleBy(x: CGFloat(w) / targetView.bounds.width, y: -CGFloat(h) / targetView.bounds.height)
@@ -2541,92 +2189,50 @@ final class MetalPiPEngine: NSObject, ObservableObject {
         }
         slotScratchBuffers[slotIndex].withUnsafeBytes { raw in
             guard let base = raw.baseAddress else { return }
-            slotTextures[slotIndex].replace(
-                region: MTLRegionMake2D(0, 0, w, h),
-                mipmapLevel: 0,
-                withBytes: base,
-                bytesPerRow: bpr
-            )
+            slotTextures[slotIndex].replace(region: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0, withBytes: base, bytesPerRow: bpr)
         }
     }
 
     private func enqueueSampleBuffer(_ pixelBuffer: CVPixelBuffer) {
         let renderer = hostView.displayLayer.sampleBufferRenderer
-        if renderer.status == .failed {
-            renderer.flush()
-        }
+        if renderer.status == .failed { renderer.flush() }
         var formatDesc: CMVideoFormatDescription?
         CMVideoFormatDescriptionCreateForImageBuffer(allocator: kCFAllocatorDefault, imageBuffer: pixelBuffer, formatDescriptionOut: &formatDesc)
         guard let formatDesc else { return }
-
-        var timing = CMSampleTimingInfo(
-            duration: CMTime(value: 1, timescale: CMTimeScale(max(1, targetFPS))),
-            presentationTimeStamp: CMClockGetTime(CMClockGetHostTimeClock()),
-            decodeTimeStamp: .invalid
-        )
-        var sampleBuffer: CMSampleBuffer?
-        let status = CMSampleBufferCreateReadyWithImageBuffer(
-            allocator: kCFAllocatorDefault,
-            imageBuffer: pixelBuffer,
-            formatDescription: formatDesc,
-            sampleTiming: &timing,
-            sampleBufferOut: &sampleBuffer
-        )
-        if status == noErr, let sampleBuffer, renderer.isReadyForMoreMediaData {
-            renderer.enqueue(sampleBuffer)
+        var timing = CMSampleTimingInfo(duration: CMTime(value: 1, timescale: CMTimeScale(max(1, targetFPS))), presentationTimeStamp: CMClockGetTime(CMClockGetHostTimeClock()), decodeTimeStamp: .invalid)
+        var sb: CMSampleBuffer?
+        if CMSampleBufferCreateReadyWithImageBuffer(allocator: kCFAllocatorDefault, imageBuffer: pixelBuffer, formatDescription: formatDesc, sampleTiming: &timing, sampleBufferOut: &sb) == noErr,
+           let sb, renderer.isReadyForMoreMediaData {
+            renderer.enqueue(sb)
         }
     }
 }
 
 extension MetalPiPEngine: AVPictureInPictureControllerDelegate, AVPictureInPictureSampleBufferPlaybackDelegate {
     nonisolated func pictureInPictureControllerDidStartPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
-        Task { @MainActor [weak self] in
-            self?.isPiPActive = true
-            self?.logStore.log(.pip, .info, "PiP Multi-Cam đã kích hoạt.")
-        }
+        Task { @MainActor [weak self] in self?.isPiPActive = true }
     }
-
     nonisolated func pictureInPictureControllerDidStopPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
-        Task { @MainActor [weak self] in
-            self?.isPiPActive = false
-            self?.logStore.log(.pip, .info, "PiP Multi-Cam đã dừng.")
-        }
+        Task { @MainActor [weak self] in self?.isPiPActive = false }
     }
-
     nonisolated func pictureInPictureController(_ pictureInPictureController: AVPictureInPictureController, failedToStartPictureInPictureWithError error: Error) {
-        Task { @MainActor [weak self] in
-            self?.isPiPActive = false
-            self?.logStore.log(.pip, .error, "PiP lỗi khởi chạy: \(error.localizedDescription)")
-        }
+        Task { @MainActor [weak self] in self?.isPiPActive = false; self?.logStore.log(.pip, .error, error.localizedDescription) }
     }
-
     nonisolated func pictureInPictureController(_ pictureInPictureController: AVPictureInPictureController, setPlaying playing: Bool) {}
-
-    nonisolated func pictureInPictureControllerTimeRangeForPlayback(_ pictureInPictureController: AVPictureInPictureController) -> CMTimeRange {
-        CMTimeRange(start: .zero, duration: .positiveInfinity)
-    }
-
-    nonisolated func pictureInPictureControllerIsPlaybackPaused(_ pictureInPictureController: AVPictureInPictureController) -> Bool {
-        false
-    }
-
+    nonisolated func pictureInPictureControllerTimeRangeForPlayback(_ pictureInPictureController: AVPictureInPictureController) -> CMTimeRange { CMTimeRange(start: .zero, duration: .positiveInfinity) }
+    nonisolated func pictureInPictureControllerIsPlaybackPaused(_ pictureInPictureController: AVPictureInPictureController) -> Bool { false }
     nonisolated func pictureInPictureController(_ pictureInPictureController: AVPictureInPictureController, didTransitionToRenderSize newRenderSize: CMVideoDimensions) {}
-
-    nonisolated func pictureInPictureController(_ pictureInPictureController: AVPictureInPictureController, skipByInterval skipInterval: CMTime, completion completionHandler: @escaping () -> Void) {
-        completionHandler()
-    }
+    nonisolated func pictureInPictureController(_ pictureInPictureController: AVPictureInPictureController, skipByInterval skipInterval: CMTime, completion completionHandler: @escaping () -> Void) { completionHandler() }
 }
 
 // =============================================================================
-// MARK: - MODULE 4: AFK GOVERNOR 3 LỚP, JETSAM ANTI-OOM & iOS 26 LIQUID GLASS UI
+// MARK: - MODULE 4: AFK GOVERNOR & NATIVE iOS 26 UI (LIVECONTAINER STYLE)
 // =============================================================================
 
 final class WeakDisplayLinkProxy: NSObject {
     private let tickHandler: @MainActor () -> Void
     init(tickHandler: @escaping @MainActor () -> Void) { self.tickHandler = tickHandler }
-    @objc func handleTick() {
-        Task { @MainActor in tickHandler() }
-    }
+    @objc func handleTick() { Task { @MainActor in tickHandler() } }
 }
 
 @MainActor
@@ -2652,13 +2258,7 @@ final class AFKGovernor: ObservableObject {
     private var isInBackground = false
     private var observers: [NSObjectProtocol] = []
 
-    init(
-        telemetry: SystemTelemetryManager,
-        stageManager: WindowStageManager,
-        pipEngine: MetalPiPEngine,
-        canvasController: StageCanvasViewController,
-        logStore: StageLogStore
-    ) {
+    init(telemetry: SystemTelemetryManager, stageManager: WindowStageManager, pipEngine: MetalPiPEngine, canvasController: StageCanvasViewController, logStore: StageLogStore) {
         self.telemetry = telemetry
         self.stageManager = stageManager
         self.pipEngine = pipEngine
@@ -2671,17 +2271,15 @@ final class AFKGovernor: ObservableObject {
 
     func toggleAFK() {
         isAFKActive.toggle()
-        HapticFeedback.light()
         if isAFKActive {
             afkElapsedSeconds = 0
             if profile.keepAliveAudioEnabled { startSilentAudio() }
             startAFKTimer()
-            logStore.log(.afk, .info, "Kích hoạt AFK Governor (Target \(profile.backgroundTargetFPS) FPS)")
+            logStore.log(.afk, .info, "Bật AFK Governor (\(profile.backgroundTargetFPS) FPS)")
         } else {
             stopAFKTimer()
             stopSilentAudio()
             profile.blackoutOLEDEnabled = false
-            logStore.log(.afk, .info, "Đã tắt AFK Governor.")
         }
         applyProfile()
     }
@@ -2690,29 +2288,21 @@ final class AFKGovernor: ObservableObject {
         switch phase {
         case .background:
             isInBackground = true
-            if isAFKActive && profile.keepAliveAudioEnabled && !isAudioRunning {
-                startSilentAudio()
-            }
+            if isAFKActive && profile.keepAliveAudioEnabled && !isAudioRunning { startSilentAudio() }
             telemetry.startPolling(intervalSeconds: 3.0)
             updateDisplayLinkRate()
-            logStore.log(.afk, .info, "App xuống nền — chuyển nhịp tiết kiệm.")
         case .active:
             isInBackground = false
             telemetry.startPolling(intervalSeconds: 1.0)
             updateDisplayLinkRate()
-        case .inactive:
-            break
-        @unknown default:
-            break
+        default: break
         }
     }
 
     func applyProfile() {
         pipEngine.layoutMode = profile.pipLayoutMode
         pipEngine.blackoutMode = profile.blackoutOLEDEnabled
-        if abs(pipEngine.resolutionScale - profile.pipResolutionScale) > 0.01 {
-            pipEngine.resolutionScale = profile.pipResolutionScale
-        }
+        if abs(pipEngine.resolutionScale - profile.pipResolutionScale) > 0.01 { pipEngine.resolutionScale = profile.pipResolutionScale }
         pipEngine.targetFPS = isAFKActive ? min(profile.pipTargetFPS, profile.backgroundTargetFPS) : profile.pipTargetFPS
         if isAFKActive {
             if profile.keepAliveAudioEnabled && !isAudioRunning { startSilentAudio() }
@@ -2730,9 +2320,9 @@ final class AFKGovernor: ObservableObject {
         case .yellow:
             if pipEngine.resolutionScale > 0.5 { pipEngine.resolutionScale = 0.5 }
             pipEngine.flushTextureCache()
-            let throttled = min(5, currentDesiredFPS())
-            stageManager.updateAllEffectiveFPS(throttled)
-            setDisplayLinkFPS(throttled)
+            let t = min(5, currentDesiredFPS())
+            stageManager.updateAllEffectiveFPS(t)
+            setDisplayLinkFPS(t)
         case .red:
             if pipEngine.resolutionScale > 0.5 { pipEngine.resolutionScale = 0.5 }
             pipEngine.flushTextureCache()
@@ -2741,7 +2331,7 @@ final class AFKGovernor: ObservableObject {
             stageManager.updateAllEffectiveFPS(2)
             if profile.autoFreezeOnRedRAM, let frozenTitle = stageManager.freezeLowestPriorityWindow() {
                 oomSavesCount += 1
-                logStore.log(.afk, .warn, "Anti-OOM (Đỏ): Đã tự động đóng băng '\(frozenTitle)' để giữ sống phiên ghim.")
+                logStore.log(.afk, .warn, "Anti-OOM: Đã đóng băng '\(frozenTitle)'")
             }
         }
     }
@@ -2749,9 +2339,7 @@ final class AFKGovernor: ObservableObject {
     private func currentDesiredFPS() -> Int {
         if telemetry.snapshot.thermal == .critical { return 2 }
         if telemetry.snapshot.thermal == .serious { return min(5, profile.backgroundTargetFPS) }
-        if isAFKActive || isInBackground || profile.blackoutOLEDEnabled {
-            return max(1, min(5, profile.backgroundTargetFPS))
-        }
+        if isAFKActive || isInBackground || profile.blackoutOLEDEnabled { return max(1, min(5, profile.backgroundTargetFPS)) }
         return max(1, min(30, profile.pipTargetFPS))
     }
 
@@ -2770,9 +2358,7 @@ final class AFKGovernor: ObservableObject {
         updateDisplayLinkRate()
     }
 
-    private func updateDisplayLinkRate() {
-        setDisplayLinkFPS(currentDesiredFPS())
-    }
+    private func updateDisplayLinkRate() { setDisplayLinkFPS(currentDesiredFPS()) }
 
     private func setDisplayLinkFPS(_ fps: Int) {
         let clamped = Float(max(1, min(30, fps)))
@@ -2783,9 +2369,7 @@ final class AFKGovernor: ObservableObject {
         guard let format = AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 1),
               let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 44100) else { return }
         buffer.frameLength = 44100
-        if let ch = buffer.floatChannelData?[0] {
-            ch.initialize(repeating: 0.0, count: 44100)
-        }
+        if let ch = buffer.floatChannelData?[0] { ch.initialize(repeating: 0.0, count: 44100) }
         silentBuffer = buffer
         audioEngine.attach(playerNode)
         audioEngine.connect(playerNode, to: audioEngine.mainMixerNode, format: format)
@@ -2798,18 +2382,15 @@ final class AFKGovernor: ObservableObject {
             let session = AVAudioSession.sharedInstance()
             try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
             try session.setActive(true)
-            if !audioEngine.isRunning {
-                try audioEngine.start()
-            }
+            if !audioEngine.isRunning { try audioEngine.start() }
             if !playerNode.isPlaying {
                 playerNode.scheduleBuffer(silentBuffer, at: nil, options: .loops)
                 playerNode.play()
             }
             isAudioRunning = true
-            logStore.log(.afk, .info, "Silent PCM Keep-Alive đang chạy (44.1kHz).")
         } catch {
             isAudioRunning = false
-            logStore.log(.afk, .error, "Không thể bật Audio Keep-Alive: \(error.localizedDescription)")
+            logStore.log(.afk, .error, "Audio Keep-Alive lỗi: \(error.localizedDescription)")
         }
     }
 
@@ -2829,33 +2410,24 @@ final class AFKGovernor: ObservableObject {
         }
     }
 
-    private func stopAFKTimer() {
-        afkTimerTask?.cancel()
-        afkTimerTask = nil
-    }
+    private func stopAFKTimer() { afkTimerTask?.cancel(); afkTimerTask = nil }
 
     private func registerNotifications() {
         let nc = NotificationCenter.default
         observers.append(nc.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in
-                self?.logStore.log(.afk, .error, "Nhận cảnh báo didReceiveMemoryWarning từ iOS!")
-                self?.evaluateMemoryAndThermalGuard(forceRed: true)
-            }
+            Task { @MainActor in self?.evaluateMemoryAndThermalGuard(forceRed: true) }
         })
         observers.append(nc.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
             let typeVal = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
             Task { @MainActor in
                 guard let self, self.isAFKActive, self.profile.keepAliveAudioEnabled else { return }
-                if typeVal == AVAudioSession.InterruptionType.ended.rawValue {
-                    self.startSilentAudio()
-                    self.logStore.log(.afk, .info, "Khôi phục Audio Keep-Alive sau ngắt quãng.")
-                }
+                if typeVal == AVAudioSession.InterruptionType.ended.rawValue { self.startSilentAudio() }
             }
         })
         observers.append(nc.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in
-                guard let self, self.isAFKActive, self.profile.keepAliveAudioEnabled else { return }
-                if !self.audioEngine.isRunning { self.startSilentAudio() }
+                guard let self, self.isAFKActive, self.profile.keepAliveAudioEnabled, !self.audioEngine.isRunning else { return }
+                self.startSilentAudio()
             }
         })
         observers.append(nc.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main) { [weak self] _ in
@@ -2868,14 +2440,11 @@ final class AFKGovernor: ObservableObject {
     }
 }
 
-// MARK: SwiftUI iOS 26 Liquid Glass Main Stage
+// =============================================================================
+// MARK: - NATIVE iOS 26 ROOT TABVIEW (LIVECONTAINER LAYOUT)
+// =============================================================================
 
-enum ActiveDockSheet: Identifiable {
-    case vault, pairing, pip, afk, console
-    var id: Int { hashValue }
-}
-
-struct MainStageView: View {
+struct RootTabView: View {
     @ObservedObject var logStore: StageLogStore
     @ObservedObject var telemetry: SystemTelemetryManager
     @ObservedObject var workspace: IPAWorkspaceManager
@@ -2884,31 +2453,64 @@ struct MainStageView: View {
     @ObservedObject var afkGovernor: AFKGovernor
     let canvasController: StageCanvasViewController
 
-    @State private var activeSheet: ActiveDockSheet?
+    @State private var selectedTab: AppTab = .apps
+    @State private var searchText = ""
     @State private var alertMessage: String?
 
     var body: some View {
         ZStack {
-            LiquidGlassAmbientCanvas()
+            TabView(selection: $selectedTab) {
+                Tab("Stage", systemImage: "macwindow.on.rectangle", value: AppTab.stage) {
+                    StageTabView(
+                        telemetry: telemetry,
+                        stageManager: stageManager,
+                        pipEngine: pipEngine,
+                        afkGovernor: afkGovernor,
+                        canvasController: canvasController
+                    ) { err in alertMessage = err }
+                }
 
-            StageCanvasRepresentable(controller: canvasController, revision: stageManager.revision)
-                .ignoresSafeArea(edges: .bottom)
-                .overlay {
-                    if stageManager.visibleSessions.isEmpty {
-                        emptyStageGlassCard
-                    }
+                Tab("Apps", systemImage: "square.stack.3d.up.fill", value: AppTab.apps) {
+                    MyAppsTabView(
+                        workspace: workspace,
+                        stageManager: stageManager,
+                        telemetry: telemetry,
+                        pipEngine: pipEngine,
+                        canvasController: canvasController,
+                        onOpenStage: { selectedTab = .stage },
+                        onOpenSettings: { selectedTab = .settings },
+                        onError: { err in alertMessage = err }
+                    )
                 }
-                .overlay(alignment: .top) {
-                    VStack(spacing: 8) {
-                        floatingTelemetryHUD
-                        floatingLayoutAndMinimizedStrip
-                    }
-                    .padding(.top, 6)
+
+                Tab("AFK", systemImage: "wrench.and.screwdriver.fill", value: AppTab.afk) {
+                    AFKToolsTabView(
+                        afkGovernor: afkGovernor,
+                        pipEngine: pipEngine,
+                        telemetry: telemetry,
+                        logStore: logStore,
+                        canvasController: canvasController
+                    )
                 }
-                .overlay(alignment: .bottom) {
-                    floatingGlassDock
-                        .padding(.bottom, 8)
+
+                Tab("Settings", systemImage: "gearshape.fill", value: AppTab.settings) {
+                    SettingsTabView(
+                        telemetry: telemetry,
+                        logStore: logStore,
+                        onError: { err in alertMessage = err }
+                    )
                 }
+
+                Tab(value: AppTab.search, role: .search) {
+                    SearchTabView(
+                        workspace: workspace,
+                        stageManager: stageManager,
+                        searchText: $searchText,
+                        onOpenStage: { selectedTab = .stage },
+                        onError: { err in alertMessage = err }
+                    )
+                }
+            }
 
             PiPHostViewRepresentable(hostView: pipEngine.hostView)
                 .frame(width: 2, height: 2)
@@ -2922,315 +2524,121 @@ struct MainStageView: View {
                 ) {
                     afkGovernor.profile.blackoutOLEDEnabled = false
                 }
-                .transition(.opacity)
             }
         }
         .preferredColorScheme(.dark)
-        .sheet(item: $activeSheet) { sheet in
-            Group {
-                switch sheet {
-                case .vault:
-                    IPAVaultSheet(workspace: workspace, stageManager: stageManager) { err in alertMessage = err }
-                case .pairing:
-                    PairingAndTunnelSheet(telemetry: telemetry) { err in alertMessage = err }
-                case .pip:
-                    PiPControlSheet(pipEngine: pipEngine, afkGovernor: afkGovernor, canvasController: canvasController)
-                case .afk:
-                    AFKControlSheet(afkGovernor: afkGovernor, telemetry: telemetry)
-                case .console:
-                    ConsoleLogSheet(logStore: logStore)
-                }
-            }
-            .presentationCornerRadius(32)
-            .presentationBackground(.ultraThinMaterial)
-            .presentationDragIndicator(.visible)
-        }
         .alert("AetherStage", isPresented: Binding(get: { alertMessage != nil }, set: { if !$0 { alertMessage = nil } })) {
             Button("Đóng", role: .cancel) {}
         } message: {
             Text(alertMessage ?? "")
         }
     }
-
-    private var floatingTelemetryHUD: some View {
-        HStack(spacing: 8) {
-            HStack(spacing: 5) {
-                Circle()
-                    .fill(telemetry.snapshot.pressureTier.color)
-                    .frame(width: 8, height: 8)
-                    .shadow(color: telemetry.snapshot.pressureTier.color.opacity(0.8), radius: 4)
-                Text(String(format: "%.0f/%.0fMB", telemetry.snapshot.memory.footprintMB, telemetry.snapshot.memory.availableMB))
-                    .font(.system(size: 11, weight: .semibold, design: .rounded))
-                    .monospacedDigit()
-            }
-
-            Capsule().fill(Color.white.opacity(0.18)).frame(width: 1, height: 14)
-
-            Label(telemetry.snapshot.thermal.rawValue, systemImage: "thermometer.medium")
-                .font(.system(size: 10, weight: .semibold, design: .rounded))
-                .foregroundStyle(telemetry.snapshot.thermal.color)
-
-            Capsule().fill(Color.white.opacity(0.18)).frame(width: 1, height: 14)
-
-            HStack(spacing: 3) {
-                Circle().fill(telemetry.snapshot.tunnelState.color).frame(width: 6, height: 6)
-                Text(telemetry.snapshot.tunnelState.badgeText)
-                    .font(.system(size: 10, weight: .bold, design: .rounded))
-                    .foregroundStyle(telemetry.snapshot.tunnelState.color)
-            }
-
-            Spacer(minLength: 4)
-
-            if afkGovernor.isAFKActive {
-                Text(formatDuration(afkGovernor.afkElapsedSeconds))
-                    .font(.system(size: 10, weight: .bold, design: .rounded))
-                    .monospacedDigit()
-                    .foregroundStyle(.cyan)
-                    .padding(.horizontal, 7).padding(.vertical, 3)
-                    .background(Color.cyan.opacity(0.20), in: Capsule())
-            }
-
-            Text("\(stageManager.sessions.count)/4")
-                .font(.system(size: 11, weight: .bold, design: .rounded))
-                .monospacedDigit()
-                .foregroundStyle(.white)
-                .padding(.horizontal, 8).padding(.vertical, 3)
-                .background(Color.white.opacity(0.14), in: Capsule())
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 9)
-        .liquidGlass(in: Capsule(), tint: telemetry.snapshot.pressureTier.color, elevation: 14)
-        .padding(.horizontal, 12)
-    }
-
-    private var floatingLayoutAndMinimizedStrip: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
-                ForEach(StageLayoutPreset.allCases) { preset in
-                    Button {
-                        stageManager.applyLayout(preset)
-                    } label: {
-                        Text(preset.rawValue)
-                            .font(.system(size: 11, weight: .semibold, design: .rounded))
-                            .foregroundStyle(.white.opacity(0.9))
-                            .padding(.horizontal, 11).padding(.vertical, 6)
-                            .liquidGlass(in: Capsule(), tint: .white, material: .ultraThinMaterial, elevation: 6)
-                    }
-                    .buttonStyle(GlassPressButtonStyle())
-                }
-
-                if !stageManager.minimizedSessions.isEmpty {
-                    ForEach(stageManager.minimizedSessions) { s in
-                        Button {
-                            stageManager.restoreAndFocus(id: s.id)
-                        } label: {
-                            Label(s.title, systemImage: "macwindow")
-                                .font(.system(size: 11, weight: .semibold, design: .rounded))
-                                .foregroundStyle(.cyan)
-                                .padding(.horizontal, 11).padding(.vertical, 6)
-                                .liquidGlass(in: Capsule(), tint: .cyan, material: .thinMaterial, elevation: 8)
-                        }
-                        .buttonStyle(GlassPressButtonStyle())
-                    }
-                }
-            }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 2)
-        }
-    }
-
-    private var emptyStageGlassCard: some View {
-        VStack(spacing: 14) {
-            ZStack {
-                Circle()
-                    .fill(Color.cyan.opacity(0.16))
-                    .frame(width: 68, height: 68)
-                    .overlay(Circle().strokeBorder(Color.cyan.opacity(0.45), lineWidth: 1))
-                Image(systemName: "macwindow.on.rectangle")
-                    .font(.system(size: 28, weight: .semibold))
-                    .foregroundStyle(.cyan)
-            }
-            Text("AetherStage")
-                .font(.system(size: 22, weight: .bold, design: .rounded))
-            Text("Chạy tối đa 4 cửa sổ kính nổi song song, ghép lưới Metal PiP và treo AFK siêu lâu.")
-                .font(.system(size: 13, weight: .regular, design: .rounded))
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 8)
-
-            HStack(spacing: 10) {
-                Button {
-                    HapticFeedback.light()
-                    activeSheet = .vault
-                } label: {
-                    Label("Kho IPA / Web", systemImage: "plus.app.fill")
-                        .font(.system(size: 13, weight: .semibold, design: .rounded))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 16).padding(.vertical, 10)
-                        .background(Color.cyan.opacity(0.32), in: Capsule())
-                        .overlay(Capsule().strokeBorder(Color.cyan.opacity(0.65), lineWidth: 1))
-                }
-                .buttonStyle(GlassPressButtonStyle())
-
-                Button {
-                    HapticFeedback.light()
-                    activeSheet = .pairing
-                } label: {
-                    Label("Pairing", systemImage: "key.fill")
-                        .font(.system(size: 13, weight: .semibold, design: .rounded))
-                        .foregroundStyle(.white.opacity(0.92))
-                        .padding(.horizontal, 16).padding(.vertical, 10)
-                        .background(Color.white.opacity(0.12), in: Capsule())
-                        .overlay(Capsule().strokeBorder(Color.white.opacity(0.28), lineWidth: 0.9))
-                }
-                .buttonStyle(GlassPressButtonStyle())
-            }
-            .padding(.top, 4)
-        }
-        .padding(.vertical, 26)
-        .padding(.horizontal, 24)
-        .frame(maxWidth: 320)
-        .liquidGlass(in: RoundedRectangle(cornerRadius: 30, style: .continuous), tint: .cyan, elevation: 22)
-    }
-
-    private var floatingGlassDock: some View {
-        HStack(spacing: 4) {
-            dockItem(title: "Vault", icon: "shippingbox.fill", active: !stageManager.sessions.isEmpty) { activeSheet = .vault }
-            dockItem(title: "Pairing", icon: "key.fill", active: telemetry.activeProfile != nil) { activeSheet = .pairing }
-            dockItem(title: "PiP", icon: "pip.enter", active: pipEngine.isPiPActive) { activeSheet = .pip }
-            dockItem(title: "AFK", icon: "moon.stars.fill", active: afkGovernor.isAFKActive) { activeSheet = .afk }
-            dockItem(title: "Logs", icon: "terminal.fill", active: false) { activeSheet = .console }
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 7)
-        .liquidGlass(in: Capsule(), tint: .cyan, material: .ultraThinMaterial, elevation: 20)
-        .padding(.horizontal, 16)
-    }
-
-    private func dockItem(title: String, icon: String, active: Bool, action: @escaping () -> Void) -> some View {
-        Button {
-            HapticFeedback.soft()
-            action()
-        } label: {
-            VStack(spacing: 3) {
-                Image(systemName: icon)
-                    .font(.system(size: 17, weight: .semibold))
-                Text(title)
-                    .font(.system(size: 10, weight: .semibold, design: .rounded))
-            }
-            .foregroundStyle(active ? .cyan : .white.opacity(0.82))
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 6)
-            .background {
-                if active {
-                    Capsule()
-                        .fill(Color.cyan.opacity(0.18))
-                        .overlay(Capsule().strokeBorder(Color.cyan.opacity(0.38), lineWidth: 0.8))
-                }
-            }
-        }
-        .buttonStyle(GlassPressButtonStyle())
-    }
-
-    private func formatDuration(_ sec: Int) -> String {
-        String(format: "%02d:%02d:%02d", sec / 3600, (sec % 3600) / 60, sec % 60)
-    }
 }
 
-// MARK: Liquid Glass Dock Sheets
+// MARK: Tab 2 — My Apps (LiveContainer Style)
 
-struct IPAVaultSheet: View {
+struct MyAppsTabView: View {
     @ObservedObject var workspace: IPAWorkspaceManager
     @ObservedObject var stageManager: WindowStageManager
+    @ObservedObject var telemetry: SystemTelemetryManager
+    @ObservedObject var pipEngine: MetalPiPEngine
+    let canvasController: StageCanvasViewController
+    let onOpenStage: () -> Void
+    let onOpenSettings: () -> Void
     let onError: (String) -> Void
-    @Environment(\.dismiss) private var dismiss
-    @State private var showImporter = false
-    @State private var webURLInput = "https://github.com"
-    @State private var webTitleInput = ""
 
-    private var ipaContentTypes: [UTType] {
-        var types: [UTType] = [.archive, .data]
-        if let ipa = UTType(filenameExtension: "ipa") { types.insert(ipa, at: 0) }
-        return types
+    @State private var showIPAImporter = false
+    @State private var showAddWebAlert = false
+    @State private var showHelpSheet = false
+    @State private var webURLDraft = "https://github.com"
+    @State private var webTitleDraft = ""
+
+    private var ipaTypes: [UTType] {
+        var t: [UTType] = [.archive, .data]
+        if let ipa = UTType(filenameExtension: "ipa") { t.insert(ipa, at: 0) }
+        return t
     }
 
     var body: some View {
         NavigationStack {
-            List {
-                Section("Mở cửa sổ Web Stage độc lập (Isolated Cookie/Session)") {
-                    TextField("URL (VD: https://...)", text: $webURLInput)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .keyboardType(.URL)
-                    TextField("Tên cửa sổ (tùy chọn)", text: $webTitleInput)
-                    Button("Mở Web Stage mới") {
-                        do {
-                            try stageManager.openWebStage(urlString: webURLInput, title: webTitleInput)
-                            dismiss()
-                        } catch { onError(error.localizedDescription) }
-                    }
-                    .fontWeight(.semibold)
-                    .foregroundStyle(.cyan)
-                }
-                .listRowBackground(Color.white.opacity(0.07))
-
-                Section("Gói .IPA đã giải nén & phân tích Mach-O (\(workspace.apps.count))") {
+            ScrollView {
+                LazyVStack(spacing: 14) {
                     if workspace.isImporting {
-                        HStack { ProgressView(); Text("Đang giải nén & quét Mach-O...") }
+                        HStack(spacing: 10) {
+                            ProgressView()
+                            Text("Đang giải nén IPA & đọc Mach-O...")
+                                .font(.subheadline)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding()
+                        .background(Color(white: 0.14), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
                     }
-                    if workspace.apps.isEmpty {
-                        Text("Chưa có file .ipa nào. Bấm nút + góc trên để nhập.").foregroundStyle(.secondary)
+
+                    if workspace.apps.isEmpty && !workspace.isImporting {
+                        ContentUnavailableView {
+                            Label("Chưa có ứng dụng", systemImage: "square.stack.3d.up")
+                        } description: {
+                            Text("Bấm dấu + góc trên bên trái để nhập tệp .ipa hoặc mở Web Stage.")
+                        } actions: {
+                            Button("Nhập tệp .IPA") { showIPAImporter = true }
+                                .buttonStyle(.borderedProminent)
+                        }
+                        .padding(.top, 48)
                     } else {
                         ForEach(workspace.apps) { app in
-                            HStack(spacing: 10) {
-                                if let img = workspace.iconImage(for: app) {
-                                    Image(uiImage: img)
-                                        .resizable()
-                                        .frame(width: 40, height: 40)
-                                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                                } else {
-                                    Image(systemName: "app.dashed")
-                                        .font(.title2)
-                                        .frame(width: 40, height: 40)
-                                        .foregroundStyle(.cyan)
-                                        .background(Color.cyan.opacity(0.14), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                                }
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(app.displayName).font(.headline)
-                                    Text("\(app.bundleID) • \(app.machOReport.extractedArch) • \(app.machOReport.linkedDylibs.count) dylibs")
-                                        .font(.caption2).foregroundStyle(.secondary)
-                                }
-                                Spacer()
-                                Button("Mở") {
+                            LiveAppCardRow(
+                                app: app,
+                                icon: workspace.iconImage(for: app),
+                                onRun: {
                                     do {
                                         try stageManager.openIPAInspector(app: app)
-                                        dismiss()
+                                        onOpenStage()
                                     } catch { onError(error.localizedDescription) }
-                                }
-                                .buttonStyle(.borderedProminent)
-                                .tint(.cyan)
-                                .buttonBorderShape(.capsule)
-                                .controlSize(.small)
-                            }
-                            .swipeActions(edge: .trailing) {
-                                Button("Xóa", role: .destructive) { workspace.deleteApp(app) }
-                                Button("Reset Data") { workspace.resetAppData(for: app) }.tint(.orange)
-                            }
+                                },
+                                onResetData: { workspace.resetAppData(for: app) },
+                                onDelete: { workspace.deleteApp(app) }
+                            )
                         }
                     }
                 }
-                .listRowBackground(Color.white.opacity(0.07))
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+                .padding(.bottom, 24)
             }
-            .scrollContentBackground(.hidden)
-            .navigationTitle("IPA Vault")
-            .navigationBarTitleDisplayMode(.inline)
+            .background(Color.black)
+            .navigationTitle("My Apps")
+            .navigationBarTitleDisplayMode(.large)
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) { Button("Đóng") { dismiss() } }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button { showImporter = true } label: { Image(systemName: "plus.circle.fill").font(.title3) }
+                ToolbarItemGroup(placement: .topBarLeading) {
+                    Menu {
+                        Button { showIPAImporter = true } label: {
+                            Label("Nhập tệp .IPA", systemImage: "doc.badge.plus")
+                        }
+                        Button { showAddWebAlert = true } label: {
+                            Label("Thêm Web Stage mới", systemImage: "globe")
+                        }
+                    } label: {
+                        Image(systemName: "plus")
+                    }
+
+                    Button { showHelpSheet = true } label: {
+                        Image(systemName: "questionmark")
+                    }
+                }
+
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    Button { onOpenSettings() } label: {
+                        Image(systemName: "link")
+                    }
+
+                    Button {
+                        pipEngine.togglePiP(from: canvasController)
+                    } label: {
+                        Image(systemName: pipEngine.isPiPActive ? "pip.exit" : "pip.enter")
+                    }
                 }
             }
-            .fileImporter(isPresented: $showImporter, allowedContentTypes: ipaContentTypes) { result in
+            .fileImporter(isPresented: $showIPAImporter, allowedContentTypes: ipaTypes) { result in
                 if case .success(let url) = result {
                     Task {
                         do { _ = try await workspace.importIPA(from: url) }
@@ -3238,23 +2646,334 @@ struct IPAVaultSheet: View {
                     }
                 }
             }
+            .alert("Mở Web Stage mới", isPresented: $showAddWebAlert) {
+                TextField("URL (VD: https://...)", text: $webURLDraft)
+                TextField("Tên cửa sổ (tùy chọn)", text: $webTitleDraft)
+                Button("Mở") {
+                    do {
+                        try stageManager.openWebStage(urlString: webURLDraft, title: webTitleDraft)
+                        onOpenStage()
+                    } catch { onError(error.localizedDescription) }
+                }
+                Button("Hủy", role: .cancel) {}
+            }
+            .sheet(isPresented: $showHelpSheet) {
+                NavigationStack {
+                    List {
+                        Section("Trạng thái hiện tại") {
+                            LabeledContent("RAM Khả dụng", value: String(format: "%.0f MB", telemetry.snapshot.memory.availableMB))
+                            LabeledContent("Footprint", value: String(format: "%.0f MB", telemetry.snapshot.memory.footprintMB))
+                            LabeledContent("Tunnel", value: telemetry.snapshot.tunnelState.badgeText)
+                            LabeledContent("Cửa sổ đang mở", value: "\(stageManager.sessions.count)/4")
+                        }
+                        Section("Hướng dẫn nhanh") {
+                            Text("• Bấm + góc trái để nhập file .ipa hoặc mở Web Stage độc lập.")
+                            Text("• Bấm Run trên từng thẻ app để mở thành cửa sổ nổi trong tab Stage.")
+                            Text("• Nhấn giữ thẻ app để Reset Data hoặc gỡ gói.")
+                            Text("• Dùng tab AFK để bật giữ nền Audio PCM, PiP Multi-Cam và Blackout OLED.")
+                        }
+                    }
+                    .navigationTitle("AetherStage Info")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Xong") { showHelpSheet = false } } }
+                }
+            }
         }
     }
 }
 
-struct PairingAndTunnelSheet: View {
+struct LiveAppCardRow: View {
+    let app: InstalledIPAApp
+    let icon: UIImage?
+    let onRun: () -> Void
+    let onResetData: () -> Void
+    let onDelete: () -> Void
+
+    private var palette: (card: Color, button: Color) {
+        if let icon { return icon.dominantCardPalette() }
+        let hash = abs(app.bundleID.hashValue)
+        let hue = Double(hash % 360) / 360.0
+        return (
+            Color(hue: hue, saturation: 0.45, brightness: 0.30),
+            Color(hue: hue, saturation: 0.45, brightness: 0.56)
+        )
+    }
+
+    var body: some View {
+        HStack(spacing: 14) {
+            Group {
+                if let icon {
+                    Image(uiImage: icon)
+                        .resizable()
+                        .scaledToFill()
+                } else {
+                    ZStack {
+                        Color.white.opacity(0.14)
+                        Image(systemName: "app.fill")
+                            .font(.system(size: 28))
+                            .foregroundStyle(.white)
+                    }
+                }
+            }
+            .frame(width: 60, height: 60)
+            .clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text(app.displayName)
+                    .font(.system(size: 18, weight: .bold))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+
+                Text("\(app.version) - \(app.bundleID)")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.82))
+                    .lineLimit(1)
+
+                Text(app.id.uuidString)
+                    .font(.system(size: 10, weight: .regular, design: .monospaced))
+                    .foregroundStyle(.white.opacity(0.62))
+                    .lineLimit(2)
+            }
+
+            Spacer(minLength: 8)
+
+            Button(action: onRun) {
+                Text("Run")
+                    .font(.system(size: 15, weight: .bold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 22)
+                    .padding(.vertical, 9)
+                    .background(palette.button, in: Capsule())
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 14)
+        .background(palette.card, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+        .contextMenu {
+            Button { onRun() } label: { Label("Mở trong Stage", systemImage: "play.fill") }
+            Button { onResetData() } label: { Label("Reset /Data Sandbox", systemImage: "arrow.counterclockwise") }
+            Button(role: .destructive) { onDelete() } label: { Label("Xóa ứng dụng", systemImage: "trash") }
+        }
+    }
+}
+
+// MARK: Tab 1 — Multi-Window Stage
+
+struct StageTabView: View {
     @ObservedObject var telemetry: SystemTelemetryManager
+    @ObservedObject var stageManager: WindowStageManager
+    @ObservedObject var pipEngine: MetalPiPEngine
+    @ObservedObject var afkGovernor: AFKGovernor
+    let canvasController: StageCanvasViewController
     let onError: (String) -> Void
-    @Environment(\.dismiss) private var dismiss
-    @State private var showImporter = false
+
+    @State private var showAddWebAlert = false
+    @State private var webURLDraft = "https://github.com"
+    @State private var webTitleDraft = ""
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                if !stageManager.minimizedSessions.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(stageManager.minimizedSessions) { s in
+                                Button {
+                                    stageManager.restoreAndFocus(id: s.id)
+                                } label: {
+                                    Label(s.title, systemImage: "macwindow")
+                                        .font(.caption.bold())
+                                }
+                                .buttonStyle(.bordered)
+                                .buttonBorderShape(.capsule)
+                            }
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 6)
+                    }
+                }
+
+                ZStack {
+                    StageCanvasRepresentable(controller: canvasController, revision: stageManager.revision)
+                    if stageManager.visibleSessions.isEmpty {
+                        ContentUnavailableView {
+                            Label("Stage trống", systemImage: "macwindow.on.rectangle")
+                        } description: {
+                            Text("Bấm Run ở tab Apps hoặc bấm + ở trên để mở tới 4 cửa sổ song song.")
+                        } actions: {
+                            Button("Mở Web Stage") { showAddWebAlert = true }
+                                .buttonStyle(.borderedProminent)
+                        }
+                    }
+                }
+            }
+            .background(Color.black)
+            .navigationTitle("Stage (\(stageManager.sessions.count)/4)")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItemGroup(placement: .topBarLeading) {
+                    Button { showAddWebAlert = true } label: { Image(systemName: "plus") }
+                    Menu {
+                        ForEach(StageLayoutPreset.allCases) { p in
+                            Button(p.rawValue) { stageManager.applyLayout(p) }
+                        }
+                    } label: {
+                        Image(systemName: "square.grid.2x2")
+                    }
+                }
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    Text(String(format: "%.0fMB", telemetry.snapshot.memory.availableMB))
+                        .font(.caption.monospacedDigit().bold())
+                        .foregroundStyle(telemetry.snapshot.pressureTier.color)
+                    Button {
+                        pipEngine.togglePiP(from: canvasController)
+                    } label: {
+                        Image(systemName: pipEngine.isPiPActive ? "pip.exit" : "pip.enter")
+                    }
+                }
+            }
+            .alert("Mở Web Stage mới", isPresented: $showAddWebAlert) {
+                TextField("URL", text: $webURLDraft)
+                TextField("Tên cửa sổ", text: $webTitleDraft)
+                Button("Mở") {
+                    do { try stageManager.openWebStage(urlString: webURLDraft, title: webTitleDraft) }
+                    catch { onError(error.localizedDescription) }
+                }
+                Button("Hủy", role: .cancel) {}
+            }
+        }
+    }
+}
+
+// MARK: Tab 3 — AFK Governor, PiP Multi-Cam & Console
+
+struct AFKToolsTabView: View {
+    @ObservedObject var afkGovernor: AFKGovernor
+    @ObservedObject var pipEngine: MetalPiPEngine
+    @ObservedObject var telemetry: SystemTelemetryManager
+    @ObservedObject var logStore: StageLogStore
+    let canvasController: StageCanvasViewController
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section("AFK Governor 3 Lớp") {
+                    Button {
+                        afkGovernor.toggleAFK()
+                    } label: {
+                        Label(
+                            afkGovernor.isAFKActive ? "Tắt chế độ Treo AFK" : "Bật chế độ Treo AFK Siêu Lâu",
+                            systemImage: afkGovernor.isAFKActive ? "stop.circle.fill" : "moon.stars.fill"
+                        )
+                    }
+                    .foregroundStyle(afkGovernor.isAFKActive ? .red : .blue)
+
+                    Toggle("Silent PCM Audio Keep-Alive", isOn: $afkGovernor.profile.keepAliveAudioEnabled)
+                    Stepper("Khóa FPS nền: \(afkGovernor.profile.backgroundTargetFPS) FPS", value: $afkGovernor.profile.backgroundTargetFPS, in: 1...5)
+                    Toggle("Auto-Freeze cửa sổ khi RAM Đỏ", isOn: $afkGovernor.profile.autoFreezeOnRedRAM)
+
+                    Button {
+                        if !afkGovernor.isAFKActive { afkGovernor.toggleAFK() }
+                        afkGovernor.profile.blackoutOLEDEnabled = true
+                    } label: {
+                        Label("Bật màn hình Blackout OLED", systemImage: "iphone.slash")
+                    }
+                }
+
+                Section("Metal Multi-Cam PiP") {
+                    Button {
+                        pipEngine.togglePiP(from: canvasController)
+                    } label: {
+                        Label(pipEngine.isPiPActive ? "Dừng cửa sổ nổi PiP" : "Khởi chạy cửa sổ nổi PiP", systemImage: pipEngine.isPiPActive ? "pip.exit" : "pip.enter")
+                    }
+
+                    Picker("Lưới ghép", selection: $afkGovernor.profile.pipLayoutMode) {
+                        ForEach(PiPLayoutMode.allCases) { m in Text(m.label).tag(m) }
+                    }
+                    .pickerStyle(.segmented)
+
+                    Picker("Độ phân giải", selection: $afkGovernor.profile.pipResolutionScale) {
+                        Text("0.5x").tag(0.5)
+                        Text("0.75x").tag(0.75)
+                        Text("1.0x").tag(1.0)
+                    }
+                    .pickerStyle(.segmented)
+
+                    Stepper("FPS khi mở app: \(afkGovernor.profile.pipTargetFPS) FPS", value: $afkGovernor.profile.pipTargetFPS, in: 1...30)
+                }
+
+                Section("Jetsam & Telemetry") {
+                    LabeledContent("RAM Khả dụng", value: String(format: "%.1f MB", telemetry.snapshot.memory.availableMB))
+                    LabeledContent("Phys Footprint", value: String(format: "%.1f MB", telemetry.snapshot.memory.footprintMB))
+                    LabeledContent("Áp lực bộ nhớ", value: telemetry.snapshot.pressureTier.rawValue)
+                    LabeledContent("Nhiệt độ", value: telemetry.snapshot.thermal.rawValue)
+                    LabeledContent("Audio Engine", value: afkGovernor.isAudioRunning ? "Đang chạy" : "Dừng")
+                    LabeledContent("Số lần cứu OOM", value: "\(afkGovernor.oomSavesCount)")
+                }
+
+                Section("Console Logs (\(logStore.entries.count))") {
+                    NavigationLink("Mở bảng Console Logs") {
+                        ConsoleLogDetailView(logStore: logStore)
+                    }
+                }
+            }
+            .navigationTitle("AFK & PiP")
+        }
+    }
+}
+
+struct ConsoleLogDetailView: View {
+    @ObservedObject var logStore: StageLogStore
+    @State private var selectedSub: StageLogSubsystem?
+    @State private var filterText = ""
+
+    private var filtered: [StageLogEntry] {
+        logStore.entries.reversed().filter { e in
+            (selectedSub == nil || e.subsystem == selectedSub) &&
+            (filterText.isEmpty || e.message.localizedCaseInsensitiveContains(filterText))
+        }
+    }
+
+    var body: some View {
+        List(filtered) { e in
+            VStack(alignment: .leading, spacing: 2) {
+                HStack {
+                    Text("[\(e.subsystem.rawValue)]").font(.caption2.monospaced().bold()).foregroundStyle(e.severity.color)
+                    Spacer()
+                    Text(e.timestamp, style: .time).font(.caption2.monospaced()).foregroundStyle(.secondary)
+                }
+                Text(e.message).font(.system(size: 11, design: .monospaced))
+            }
+        }
+        .searchable(text: $filterText, prompt: "Lọc log...")
+        .navigationTitle("Console")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                Button("Copy") { UIPasteboard.general.string = logStore.exportPlainText() }
+                Button("Clear", role: .destructive) { logStore.clear() }
+            }
+        }
+    }
+}
+
+// MARK: Tab 4 — Settings (Pairing & Tunnel)
+
+struct SettingsTabView: View {
+    @ObservedObject var telemetry: SystemTelemetryManager
+    @ObservedObject var logStore: StageLogStore
+    let onError: (String) -> Void
+
+    @State private var showPairingImporter = false
     @State private var hostText = ""
     @State private var portText = ""
     @State private var useTLS = false
 
     private var pairingTypes: [UTType] {
-        var types: [UTType] = [.propertyList, .xml, .data]
-        if let p = UTType(filenameExtension: "mobiledevicepairing") { types.insert(p, at: 0) }
-        return types
+        var t: [UTType] = [.propertyList, .xml, .data]
+        if let p = UTType(filenameExtension: "mobiledevicepairing") { t.insert(p, at: 0) }
+        return t
     }
 
     var body: some View {
@@ -3271,7 +2990,6 @@ struct PairingAndTunnelSheet: View {
                                     telemetry.saveTunnelConfig(preset)
                                 }
                                 .buttonStyle(.bordered)
-                                .buttonBorderShape(.capsule)
                                 .controlSize(.small)
                             }
                         }
@@ -3291,19 +3009,16 @@ struct PairingAndTunnelSheet: View {
                             telemetry.saveTunnelConfig(TunnelEndpointConfig(host: hostText, port: port, useTLS: useTLS, presetName: "Custom"))
                             Task { await telemetry.probeTunnelOnce() }
                         }
-                        .foregroundStyle(.cyan)
                         Spacer()
                         Text(telemetry.snapshot.tunnelState.badgeText)
-                            .font(.system(.caption, design: .rounded).bold())
+                            .font(.caption.monospaced().bold())
                             .foregroundStyle(telemetry.snapshot.tunnelState.color)
                     }
                 }
-                .listRowBackground(Color.white.opacity(0.07))
 
                 Section("Hồ sơ Pairing trong Keychain (\(telemetry.pairingProfiles.count))") {
-                    Button { showImporter = true } label: {
+                    Button { showPairingImporter = true } label: {
                         Label("Nhập tệp .mobiledevicepairing", systemImage: "doc.badge.plus")
-                            .foregroundStyle(.cyan)
                     }
                     ForEach(telemetry.pairingProfiles) { p in
                         VStack(alignment: .leading, spacing: 4) {
@@ -3311,15 +3026,11 @@ struct PairingAndTunnelSheet: View {
                                 Text(p.label).font(.headline)
                                 Spacer()
                                 if telemetry.activeProfileID == p.id {
-                                    Text("ACTIVE")
-                                        .font(.caption2.bold())
-                                        .padding(.horizontal, 7).padding(.vertical, 2)
-                                        .background(Color.cyan.opacity(0.22), in: Capsule())
-                                        .foregroundStyle(.cyan)
+                                    Text("ACTIVE").font(.caption2.bold()).foregroundStyle(.blue)
                                 }
                             }
                             Text("UDID: \(p.udid)").font(.system(size: 10, design: .monospaced)).foregroundStyle(.secondary)
-                            Text("HostCert: \(p.hostCertSubject) | \(p.privateKeyFormat)").font(.caption2).foregroundStyle(.mint)
+                            Text("HostCert: \(p.hostCertSubject) • \(p.privateKeyFormat)").font(.caption2).foregroundStyle(.secondary)
                             Text("SHA256: \(p.hostCertSHA256.prefix(35))...").font(.system(size: 9, design: .monospaced)).foregroundStyle(.secondary)
                         }
                         .contentShape(Rectangle())
@@ -3329,18 +3040,14 @@ struct PairingAndTunnelSheet: View {
                         }
                     }
                 }
-                .listRowBackground(Color.white.opacity(0.07))
             }
-            .scrollContentBackground(.hidden)
-            .navigationTitle("Pairing & Tunnel")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Xong") { dismiss() } } }
+            .navigationTitle("Settings")
             .onAppear {
                 hostText = telemetry.tunnelConfig.host
                 portText = "\(telemetry.tunnelConfig.port)"
                 useTLS = telemetry.tunnelConfig.useTLS
             }
-            .fileImporter(isPresented: $showImporter, allowedContentTypes: pairingTypes) { res in
+            .fileImporter(isPresented: $showPairingImporter, allowedContentTypes: pairingTypes) { res in
                 if case .success(let url) = res {
                     do { try telemetry.importPairingFile(url: url) }
                     catch { onError(error.localizedDescription) }
@@ -3350,179 +3057,53 @@ struct PairingAndTunnelSheet: View {
     }
 }
 
-struct PiPControlSheet: View {
-    @ObservedObject var pipEngine: MetalPiPEngine
-    @ObservedObject var afkGovernor: AFKGovernor
-    let canvasController: StageCanvasViewController
-    @Environment(\.dismiss) private var dismiss
+// MARK: Tab 5 — Native Separated Search Tab (role: .search)
+
+struct SearchTabView: View {
+    @ObservedObject var workspace: IPAWorkspaceManager
+    @ObservedObject var stageManager: WindowStageManager
+    @Binding var searchText: String
+    let onOpenStage: () -> Void
+    let onError: (String) -> Void
+
+    private var matchingApps: [InstalledIPAApp] {
+        guard !searchText.isEmpty else { return workspace.apps }
+        return workspace.apps.filter {
+            $0.displayName.localizedCaseInsensitiveContains(searchText) ||
+            $0.bundleID.localizedCaseInsensitiveContains(searchText)
+        }
+    }
 
     var body: some View {
         NavigationStack {
-            Form {
-                Section("Metal Multi-Cam Picture-in-Picture") {
-                    Button {
-                        HapticFeedback.light()
-                        pipEngine.togglePiP(from: canvasController)
-                    } label: {
-                        Label(
-                            pipEngine.isPiPActive ? "Dừng cửa sổ nổi PiP" : "Khởi chạy cửa sổ nổi PiP",
-                            systemImage: pipEngine.isPiPActive ? "pip.exit" : "pip.enter"
+            ScrollView {
+                LazyVStack(spacing: 14) {
+                    ForEach(matchingApps) { app in
+                        LiveAppCardRow(
+                            app: app,
+                            icon: workspace.iconImage(for: app),
+                            onRun: {
+                                do {
+                                    try stageManager.openIPAInspector(app: app)
+                                    onOpenStage()
+                                } catch { onError(error.localizedDescription) }
+                            },
+                            onResetData: { workspace.resetAppData(for: app) },
+                            onDelete: { workspace.deleteApp(app) }
                         )
-                        .frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .buttonBorderShape(.capsule)
-                    .tint(pipEngine.isPiPActive ? .red : .cyan)
-
-                    Picker("Lưới ghép cửa sổ", selection: $afkGovernor.profile.pipLayoutMode) {
-                        ForEach(PiPLayoutMode.allCases) { m in Text(m.label).tag(m) }
-                    }
-                    .pickerStyle(.segmented)
-
-                    Picker("Độ phân giải PiP", selection: $afkGovernor.profile.pipResolutionScale) {
-                        Text("0.5x (480p)").tag(0.5)
-                        Text("0.75x (720p)").tag(0.75)
-                        Text("1.0x (960p)").tag(1.0)
-                    }
-                    .pickerStyle(.segmented)
-
-                    Stepper("FPS khi mở app: \(afkGovernor.profile.pipTargetFPS) FPS", value: $afkGovernor.profile.pipTargetFPS, in: 1...30)
                 }
-                .listRowBackground(Color.white.opacity(0.07))
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
             }
-            .scrollContentBackground(.hidden)
-            .navigationTitle("PiP Multi-Cam")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Xong") { dismiss() } } }
+            .background(Color.black)
+            .navigationTitle("Search")
+            .searchable(text: $searchText, prompt: "Tìm ứng dụng hoặc Bundle ID...")
         }
     }
 }
 
-struct AFKControlSheet: View {
-    @ObservedObject var afkGovernor: AFKGovernor
-    @ObservedObject var telemetry: SystemTelemetryManager
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                Section("AFK Governor 3 Lớp") {
-                    Button {
-                        afkGovernor.toggleAFK()
-                    } label: {
-                        Label(
-                            afkGovernor.isAFKActive ? "Tắt chế độ Treo AFK" : "Bật chế độ Treo AFK Siêu Lâu",
-                            systemImage: afkGovernor.isAFKActive ? "stop.circle.fill" : "moon.stars.fill"
-                        )
-                        .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .buttonBorderShape(.capsule)
-                    .tint(afkGovernor.isAFKActive ? .red : .cyan)
-
-                    Toggle("Silent PCM Audio Keep-Alive", isOn: $afkGovernor.profile.keepAliveAudioEnabled)
-                    Stepper("Khóa FPS chạy nền: \(afkGovernor.profile.backgroundTargetFPS) FPS", value: $afkGovernor.profile.backgroundTargetFPS, in: 1...5)
-                    Toggle("Auto-Freeze cửa sổ khi RAM Đỏ", isOn: $afkGovernor.profile.autoFreezeOnRedRAM)
-
-                    Button {
-                        if !afkGovernor.isAFKActive { afkGovernor.toggleAFK() }
-                        afkGovernor.profile.blackoutOLEDEnabled = true
-                        dismiss()
-                    } label: {
-                        Label("Kích hoạt Blackout OLED ngay", systemImage: "iphone.slash")
-                            .foregroundStyle(.orange)
-                    }
-                }
-                .listRowBackground(Color.white.opacity(0.07))
-
-                Section("Chỉ số Jetsam & Hệ thống") {
-                    LabeledContent("RAM Khả dụng", value: String(format: "%.1f MB", telemetry.snapshot.memory.availableMB))
-                    LabeledContent("Phys Footprint", value: String(format: "%.1f MB", telemetry.snapshot.memory.footprintMB))
-                    LabeledContent("Ngưỡng áp lực", value: telemetry.snapshot.pressureTier.rawValue)
-                    LabeledContent("Audio Engine", value: afkGovernor.isAudioRunning ? "Đang chạy" : "Dừng")
-                    LabeledContent("Số lần cứu OOM", value: "\(afkGovernor.oomSavesCount)")
-                }
-                .listRowBackground(Color.white.opacity(0.07))
-            }
-            .scrollContentBackground(.hidden)
-            .navigationTitle("AFK & Anti-OOM")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Xong") { dismiss() } } }
-        }
-    }
-}
-
-struct ConsoleLogSheet: View {
-    @ObservedObject var logStore: StageLogStore
-    @Environment(\.dismiss) private var dismiss
-    @State private var selectedSub: StageLogSubsystem?
-    @State private var searchText = ""
-
-    private var filtered: [StageLogEntry] {
-        logStore.entries.reversed().filter { entry in
-            let matchSub = selectedSub == nil || entry.subsystem == selectedSub
-            let matchTxt = searchText.isEmpty || entry.message.localizedCaseInsensitiveContains(searchText)
-            return matchSub && matchTxt
-        }
-    }
-
-    var body: some View {
-        NavigationStack {
-            VStack(spacing: 0) {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        filterChip(label: "ALL", isSelected: selectedSub == nil) { selectedSub = nil }
-                        ForEach(StageLogSubsystem.allCases, id: \.self) { sub in
-                            filterChip(label: sub.rawValue, isSelected: selectedSub == sub) { selectedSub = sub }
-                        }
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                }
-                List(filtered) { e in
-                    VStack(alignment: .leading, spacing: 3) {
-                        HStack {
-                            Text("[\(e.subsystem.rawValue)]")
-                                .font(.system(size: 10, weight: .bold, design: .monospaced))
-                                .foregroundStyle(e.severity.color)
-                            Spacer()
-                            Text(e.timestamp, style: .time)
-                                .font(.system(size: 9, design: .monospaced))
-                                .foregroundStyle(.secondary)
-                        }
-                        Text(e.message)
-                            .font(.system(size: 11, design: .monospaced))
-                    }
-                    .listRowBackground(Color.white.opacity(0.05))
-                }
-                .listStyle(.plain)
-                .scrollContentBackground(.hidden)
-            }
-            .searchable(text: $searchText, prompt: "Lọc log...")
-            .navigationTitle("Console (\(logStore.entries.count))")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button("Copy") { UIPasteboard.general.string = logStore.exportPlainText() }
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    HStack {
-                        Button("Clear", role: .destructive) { logStore.clear() }
-                        Button("Xong") { dismiss() }
-                    }
-                }
-            }
-        }
-    }
-
-    private func filterChip(label: String, isSelected: Bool, action: @escaping () -> Void) -> some View {
-        Button(label, action: action)
-            .font(.system(size: 11, weight: .semibold, design: .rounded))
-            .padding(.horizontal, 10).padding(.vertical, 5)
-            .background(isSelected ? Color.cyan.opacity(0.28) : Color.white.opacity(0.10), in: Capsule())
-            .overlay(Capsule().strokeBorder(isSelected ? Color.cyan.opacity(0.6) : Color.white.opacity(0.18), lineWidth: 0.8))
-    }
-}
+// MARK: Blackout OLED Overlay
 
 struct BlackoutOLEDOverlay: View {
     let ramMB: Double
@@ -3543,17 +3124,15 @@ struct BlackoutOLEDOverlay: View {
                     .font(.system(size: 34, weight: .ultraLight, design: .rounded))
                     .monospacedDigit()
                 Text(String(format: "AFK %02d:%02d • RAM %.0fMB • %d WIN", afkSeconds / 60, afkSeconds % 60, ramMB, windowCount))
-                    .font(.system(size: 11, weight: .medium, design: .rounded))
-                    .monospacedDigit()
+                    .font(.caption.monospacedDigit())
                 ZStack {
                     Circle().stroke(Color.white.opacity(0.14), lineWidth: 3).frame(width: 48, height: 48)
-                    Circle().trim(from: 0, to: holdProgress).stroke(Color.cyan, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                    Circle().trim(from: 0, to: holdProgress).stroke(Color.white, style: StrokeStyle(lineWidth: 3, lineCap: .round))
                         .rotationEffect(.degrees(-90)).frame(width: 48, height: 48)
-                    Text("2s").font(.system(size: 11, weight: .semibold, design: .rounded))
+                    Text("2s").font(.caption2)
                 }
-                .padding(.top, 8)
-                Text("Nhấn giữ 2 giây để mở khóa")
-                    .font(.system(size: 11, design: .rounded))
+                .padding(.top, 6)
+                Text("Nhấn giữ 2 giây để mở khóa").font(.caption2)
             }
             .foregroundStyle(Color.white.opacity(0.24))
             .offset(offset)
@@ -3569,7 +3148,6 @@ struct BlackoutOLEDOverlay: View {
                             if Task.isCancelled { return }
                             holdProgress = CGFloat(step) / 40.0
                         }
-                        HapticFeedback.light()
                         onUnlock()
                     }
                 }
@@ -3603,7 +3181,7 @@ struct AetherStageApp: App {
 
     var body: some Scene {
         WindowGroup {
-            MainStageView(
+            RootTabView(
                 logStore: container.logStore,
                 telemetry: container.telemetry,
                 workspace: container.workspace,
@@ -3645,6 +3223,6 @@ final class AppContainer: ObservableObject {
         self.canvasController = canvas
         self.pipEngine = pip
         self.afkGovernor = afk
-        logs.log(.system, .info, "AetherStage Liquid Glass đã khởi tạo hoàn tất.")
+        logs.log(.system, .info, "AetherStage đã khởi tạo (Native iOS 26 SDK).")
     }
 }
