@@ -21,19 +21,34 @@ targets:
       path: Info.plist
       properties:
         CFBundleDisplayName: AetherStage
-        CFBundleShortVersionString: "1.0.0"
-        CFBundleVersion: "1"
+        CFBundleShortVersionString: "1.0.1"
+        CFBundleVersion: "2"
         UILaunchScreen: {}
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: true
         UIApplicationSupportsIndirectInputEvents: true
         UIStatusBarStyle: UIStatusBarStyleLightContent
+        NSLocalNetworkUsageDescription: "AetherStage cần quyền mạng cục bộ để quét dịch vụ ghép nối thiết bị và kiểm tra đường hầm loopback."
+        NSBonjourServices:
+          - "_remotepairing._tcp"
+          - "_apple-mobdev2._tcp"
         UIBackgroundModes:
           - audio
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: iOS Application Archive
+            LSHandlerRank: Alternate
+            LSItemContentTypes:
+              - com.aetherstage.ipa
+              - public.zip-archive
+          - CFBundleTypeName: Apple Mobile Device Pairing Record
+            LSHandlerRank: Alternate
+            LSItemContentTypes:
+              - com.aetherstage.mobiledevicepairing
+              - com.apple.property-list
         UTImportedTypeDeclarations:
           - UTTypeIdentifier: com.aetherstage.ipa
             UTTypeDescription: iOS Application Archive
